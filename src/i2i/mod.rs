@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
@@ -87,7 +87,11 @@ pub struct InstanceId {
 
 impl InstanceId {
     pub fn new(kind: ComponentKind, name: &str, host: &str) -> Self {
-        Self { kind, name: name.to_string(), host: host.to_string() }
+        Self {
+            kind,
+            name: name.to_string(),
+            host: host.to_string(),
+        }
     }
 
     pub fn local_kernel(name: &str) -> Self {
@@ -146,11 +150,7 @@ impl I2IMessage {
     }
 
     /// Construct a reply to a previous message, preserving the correlation nonce.
-    pub fn reply(
-        original: &I2IMessage,
-        verb: I2IVerb,
-        payload: serde_json::Value,
-    ) -> Self {
+    pub fn reply(original: &I2IMessage, verb: I2IVerb, payload: serde_json::Value) -> Self {
         Self {
             version: I2I_VERSION.to_string(),
             verb,
@@ -206,10 +206,15 @@ impl I2IMessage {
             if line.is_empty() {
                 break;
             }
-            if let Some(v) = line.strip_prefix("From: ") { from_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("To: ") { to_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("Nonce: ") { nonce_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("Timestamp: ") { ts_str = v.to_string(); }
+            if let Some(v) = line.strip_prefix("From: ") {
+                from_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("To: ") {
+                to_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("Nonce: ") {
+                nonce_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("Timestamp: ") {
+                ts_str = v.to_string();
+            }
         }
 
         // Remaining lines = JSON payload
@@ -221,7 +226,9 @@ impl I2IMessage {
         };
 
         let nonce = Uuid::parse_str(&nonce_str).unwrap_or_else(|_| Uuid::new_v4());
-        let timestamp = ts_str.parse::<DateTime<Utc>>().unwrap_or_else(|_| Utc::now());
+        let timestamp = ts_str
+            .parse::<DateTime<Utc>>()
+            .unwrap_or_else(|_| Utc::now());
 
         // Parse InstanceId strings (best-effort)
         let from = parse_instance_id(&from_str);
@@ -245,9 +252,12 @@ fn parse_instance_id(s: &str) -> InstanceId {
     // Expected: "kind/name@host"
     let (kind_name, host) = s.split_once('@').unwrap_or((s, "localhost"));
     let (kind_str, name) = kind_name.split_once('/').unwrap_or(("unknown", kind_name));
-    let kind = serde_json::from_str(&format!("\"{}\"", kind_str))
-        .unwrap_or(ComponentKind::Unknown);
-    InstanceId { kind, name: name.to_string(), host: host.to_string() }
+    let kind = serde_json::from_str(&format!("\"{}\"", kind_str)).unwrap_or(ComponentKind::Unknown);
+    InstanceId {
+        kind,
+        name: name.to_string(),
+        host: host.to_string(),
+    }
 }
 
 /// Errors from parsing I2I wire format.
@@ -276,70 +286,139 @@ pub type MessageHandler = Arc<dyn Fn(I2IMessage) -> Option<I2IMessage> + Send + 
 /// The server accepts one connection at a time per spawned task.  Each
 /// connection may send multiple messages; the server replies to each and keeps
 /// the connection alive until the peer closes it.
+/// Environment variable that holds the connection token.
+pub const TOKEN_VAR: &str = "PLATO_KERNEL_TOKEN";
+/// The shortest token that is accepted.
+const TOKEN_LENGTH: usize = 16;
+/// The longest line, and the longest message, that is read.
+const MAX_LINE: usize = 8 * 1024;
+const MAX_MESSAGE: usize = 64 * 1024;
+
 pub struct I2IServer {
     bind_addr: String,
     handler: MessageHandler,
+    token: Option<String>,
 }
 
 impl I2IServer {
-    /// Bind to the standard I2I port (TCP 7272).
+    /// A server on 127.0.0.1:7272.
     pub fn new(handler: MessageHandler) -> Self {
-        Self {
-            bind_addr: "0.0.0.0:7272".to_string(),
-            handler,
-        }
+        Self::with_addr("127.0.0.1:7272", handler)
     }
 
-    /// Bind to a custom address (useful for testing).
     pub fn with_addr(addr: impl Into<String>, handler: MessageHandler) -> Self {
         Self {
             bind_addr: addr.into(),
             handler,
+            token: std::env::var(TOKEN_VAR).ok().filter(|t| !t.is_empty()),
         }
     }
 
-    /// Start accepting connections.  This future runs until the task is
-    /// cancelled (e.g. via `tokio::select!` with a shutdown signal).
+    /// Ask every connection for this token on its first line: `AUTH <token>`.
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    /// Open the listening socket. Fails for an address that other machines can
+    /// reach when no token is set.
+    pub async fn bind(self) -> anyhow::Result<(Self, TcpListener)> {
+        if let Some(token) = &self.token {
+            anyhow::ensure!(
+                token.len() >= TOKEN_LENGTH && token.bytes().all(|b| b.is_ascii_graphic()),
+                "{TOKEN_VAR} needs at least {TOKEN_LENGTH} visible ASCII characters"
+            );
+        }
+        let addrs: Vec<_> = tokio::net::lookup_host(&self.bind_addr).await?.collect();
+        anyhow::ensure!(
+            self.token.is_some() || addrs.iter().all(|a| a.ip().is_loopback()),
+            "{} can be reached from other machines, so set {TOKEN_VAR}",
+            self.bind_addr
+        );
+        let listener = TcpListener::bind(addrs.as_slice()).await?;
+        tracing::info!("I2I server listening on {}", listener.local_addr()?);
+        Ok((self, listener))
+    }
+
     pub async fn serve(self) -> anyhow::Result<()> {
-        let listener = TcpListener::bind(&self.bind_addr).await?;
-        tracing::info!("I2I server listening on {}", self.bind_addr);
+        let (server, listener) = self.bind().await?;
+        server.serve_on(listener).await
+    }
 
-        let handler = self.handler.clone();
-
+    /// Accept connections on a socket from [`I2IServer::bind`].
+    pub async fn serve_on(self, listener: TcpListener) -> anyhow::Result<()> {
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
                     tracing::debug!("I2I: accepted connection from {}", peer);
-                    let h = handler.clone();
+                    let h = self.handler.clone();
+                    let token = self.token.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_connection(stream, h).await {
+                        if let Err(e) = handle_connection(stream, h, token).await {
                             tracing::warn!("I2I connection error from {}: {}", peer, e);
                         }
                     });
                 }
                 Err(e) => {
                     tracing::error!("I2I accept error: {}", e);
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
         }
     }
 }
 
-/// Handle a single TCP connection: read I2I messages, dispatch, reply.
+/// The next line without its ending, or `None` at the end of the stream.
+async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> anyhow::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut limited = reader.take(MAX_LINE as u64 + 1);
+    if limited.read_until(b'\n', &mut line).await? == 0 {
+        return Ok(None);
+    }
+    anyhow::ensure!(line.len() <= MAX_LINE, "line too long");
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+    Ok(Some(String::from_utf8(line)?))
+}
+
+/// Compare without stopping at the first difference.
+fn same_token(given: &[u8], token: &[u8]) -> bool {
+    let mut difference = given.len() ^ token.len();
+    for (i, &expected) in token.iter().enumerate() {
+        difference |= usize::from(given.get(i).copied().unwrap_or(0) ^ expected);
+    }
+    std::hint::black_box(difference) == 0
+}
+
 async fn handle_connection(
     stream: TcpStream,
     handler: MessageHandler,
+    token: Option<String>,
 ) -> anyhow::Result<()> {
     let (reader_half, mut writer_half) = stream.into_split();
-    let mut lines = BufReader::new(reader_half).lines();
+    let mut reader = BufReader::new(reader_half);
+
+    if let Some(token) = token {
+        let wait = std::time::Duration::from_secs(10);
+        let first = tokio::time::timeout(wait, read_line(&mut reader)).await??;
+        let given = first.as_deref().and_then(|l| l.strip_prefix("AUTH "));
+        anyhow::ensure!(
+            given.is_some_and(|g| same_token(g.as_bytes(), token.as_bytes())),
+            "wrong or missing token"
+        );
+    }
 
     // Accumulate lines into a message buffer.
     // Wire format: header lines terminated by a blank line, then JSON body.
     let mut buf = String::new();
     let mut blank_seen = false;
     let mut body_lines: Vec<String> = Vec::new();
+    let mut size = 0;
 
-    while let Some(line) = lines.next_line().await? {
+    while let Some(line) = read_line(&mut reader).await? {
+        size += line.len() + 1;
+        anyhow::ensure!(size <= MAX_MESSAGE, "message too long");
         if !blank_seen {
             if line.is_empty() {
                 blank_seen = true;
@@ -373,6 +452,7 @@ async fn handle_connection(
 
                 buf.clear();
                 body_lines.clear();
+                size = 0;
             } else {
                 body_lines.push(line);
             }
@@ -382,10 +462,6 @@ async fn handle_connection(
     Ok(())
 }
 
-/// Build the default kernel-side message handler.
-///
-/// Handles `TUTOR_JUMP` and `CONSTRAINT_CHECK` verbs inline; all other verbs
-/// produce no reply (fire-and-forget notifications are ignored server-side).
 pub fn default_kernel_handler(kernel_id: InstanceId) -> MessageHandler {
     Arc::new(move |msg: I2IMessage| -> Option<I2IMessage> {
         match &msg.verb {
@@ -415,20 +491,9 @@ pub fn default_kernel_handler(kernel_id: InstanceId) -> MessageHandler {
                 Some(reply)
             }
             I2IVerb::ConstraintCheck => {
-                let command = msg
-                    .payload
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                tracing::info!("I2I CONSTRAINT_CHECK for command '{}'", command);
-                // Lexical allow-list: the kernel can do a deeper check; for the
-                // protocol layer we return the structural result immediately.
-                let result = if command.starts_with('@') || command.starts_with("delete") {
-                    "Deny"
-                } else {
-                    "Allow"
-                };
+                let command = msg.payload.get("command").and_then(|v| v.as_str());
+                let command = command.unwrap_or("").to_string();
+                let (result, reason) = crate::constraint_engine::judge_text(&command);
                 let reply = I2IMessage {
                     version: I2I_VERSION.to_string(),
                     verb: I2IVerb::ConstraintResult,
@@ -439,7 +504,8 @@ pub fn default_kernel_handler(kernel_id: InstanceId) -> MessageHandler {
                     timestamp: Utc::now(),
                     payload: serde_json::json!({
                         "command": command,
-                        "result": result
+                        "result": result,
+                        "reason": reason
                     }),
                     in_reply_to: Some(msg.nonce),
                 };

@@ -22,8 +22,8 @@
 
 pub mod loader;
 
-use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
 use thiserror::Error;
 
 // ─── Tier definitions (JC1 three-tier RFC) ───────────────────────────────────
@@ -49,9 +49,9 @@ pub enum PluginTier {
 impl std::fmt::Display for PluginTier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PluginTier::Core  => write!(f, "Core(T1)"),
+            PluginTier::Core => write!(f, "Core(T1)"),
             PluginTier::Fleet => write!(f, "Fleet(T2)"),
-            PluginTier::Edge  => write!(f, "Edge(T3)"),
+            PluginTier::Edge => write!(f, "Edge(T3)"),
         }
     }
 }
@@ -223,7 +223,10 @@ impl PluginRegistry {
             for req_id in &m.requires {
                 if subgraph.contains(req_id) {
                     *in_degree.entry(id.clone()).or_insert(0) += 1;
-                    dependents.entry(req_id.clone()).or_default().push(id.clone());
+                    dependents
+                        .entry(req_id.clone())
+                        .or_default()
+                        .push(id.clone());
                 }
             }
         }
@@ -249,7 +252,11 @@ impl PluginRegistry {
                     .filter_map(|dep| {
                         let deg = in_degree.get_mut(dep)?;
                         *deg -= 1;
-                        if *deg == 0 { Some(dep.clone()) } else { None }
+                        if *deg == 0 {
+                            Some(dep.clone())
+                        } else {
+                            None
+                        }
                     })
                     .collect();
                 ready.sort(); // determinism
@@ -315,7 +322,8 @@ impl PluginRegistry {
     pub fn mount_tier(&mut self, tier: PluginTier) -> Result<Vec<MountPlan>, DependencyError> {
         // Collect plugins matching this tier, sorted by dependency count
         // (fewer deps first → minimises retry iterations).
-        let mut targets: Vec<String> = self.plugins
+        let mut targets: Vec<String> = self
+            .plugins
             .iter()
             .filter(|(_, p)| p.manifest().tier == tier)
             .map(|(id, _)| id.clone())
@@ -382,9 +390,10 @@ impl PluginRegistry {
             if visited.contains(&id) {
                 continue;
             }
-            let plugin = self.plugins.get(&id).ok_or_else(|| DependencyError::NotFound {
-                id: id.clone(),
-            })?;
+            let plugin = self
+                .plugins
+                .get(&id)
+                .ok_or_else(|| DependencyError::NotFound { id: id.clone() })?;
             for req in &plugin.manifest().requires {
                 if !self.plugins.contains_key(req) {
                     return Err(DependencyError::MissingDependency {
@@ -415,10 +424,17 @@ impl Default for PluginRegistry {
 mod tests {
     use super::*;
 
-    fn make_plugin(id: &str, tier: PluginTier, requires: Vec<&str>, provides: Vec<&str>) -> Box<dyn PlatoPlugin> {
+    fn make_plugin(
+        id: &str,
+        tier: PluginTier,
+        requires: Vec<&str>,
+        provides: Vec<&str>,
+    ) -> Box<dyn PlatoPlugin> {
         struct Stub(PluginManifest);
         impl PlatoPlugin for Stub {
-            fn manifest(&self) -> &PluginManifest { &self.0 }
+            fn manifest(&self) -> &PluginManifest {
+                &self.0
+            }
         }
         Box::new(Stub(PluginManifest {
             id: id.to_string(),
@@ -433,9 +449,12 @@ mod tests {
     #[test]
     fn test_basic_mount_order() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("a", PluginTier::Core, vec![], vec!["cap-a"])).unwrap();
-        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec!["cap-b"])).unwrap();
-        reg.register(make_plugin("c", PluginTier::Core, vec!["b"], vec!["cap-c"])).unwrap();
+        reg.register(make_plugin("a", PluginTier::Core, vec![], vec!["cap-a"]))
+            .unwrap();
+        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec!["cap-b"]))
+            .unwrap();
+        reg.register(make_plugin("c", PluginTier::Core, vec!["b"], vec!["cap-c"]))
+            .unwrap();
 
         let plan = reg.resolve_mount("c").unwrap();
         // a must precede b, b must precede c
@@ -447,7 +466,8 @@ mod tests {
     #[test]
     fn test_missing_dependency_rejected() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec![])).unwrap();
+        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec![]))
+            .unwrap();
 
         let err = reg.resolve_mount("b").unwrap_err();
         assert!(matches!(err, DependencyError::MissingDependency { .. }));
@@ -456,8 +476,10 @@ mod tests {
     #[test]
     fn test_circular_dependency_detected() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("x", PluginTier::Core, vec!["y"], vec![])).unwrap();
-        reg.register(make_plugin("y", PluginTier::Core, vec!["x"], vec![])).unwrap();
+        reg.register(make_plugin("x", PluginTier::Core, vec!["y"], vec![]))
+            .unwrap();
+        reg.register(make_plugin("y", PluginTier::Core, vec!["x"], vec![]))
+            .unwrap();
 
         let err = reg.resolve_mount("x").unwrap_err();
         assert!(matches!(err, DependencyError::CircularDependency { .. }));
@@ -467,8 +489,20 @@ mod tests {
     fn test_tier_violation_rejected() {
         let mut reg = PluginRegistry::new();
         // A Core plugin trying to depend on a Fleet plugin — forbidden.
-        reg.register(make_plugin("fleet-thing", PluginTier::Fleet, vec![], vec![])).unwrap();
-        reg.register(make_plugin("core-bad",   PluginTier::Core, vec!["fleet-thing"], vec![])).unwrap();
+        reg.register(make_plugin(
+            "fleet-thing",
+            PluginTier::Fleet,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+        reg.register(make_plugin(
+            "core-bad",
+            PluginTier::Core,
+            vec!["fleet-thing"],
+            vec![],
+        ))
+        .unwrap();
 
         let err = reg.resolve_mount("core-bad").unwrap_err();
         assert!(matches!(err, DependencyError::TierViolation { .. }));
@@ -477,7 +511,13 @@ mod tests {
     #[test]
     fn test_provides_capability() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("a", PluginTier::Core, vec![], vec!["event-bus"])).unwrap();
+        reg.register(make_plugin(
+            "a",
+            PluginTier::Core,
+            vec![],
+            vec!["event-bus"],
+        ))
+        .unwrap();
         reg.mount("a").unwrap();
 
         assert!(reg.provides("event-bus"));
@@ -487,29 +527,45 @@ mod tests {
     #[test]
     fn test_duplicate_registration_rejected() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![])).unwrap();
-        let err = reg.register(make_plugin("a", PluginTier::Core, vec![], vec![])).unwrap_err();
+        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![]))
+            .unwrap();
+        let err = reg
+            .register(make_plugin("a", PluginTier::Core, vec![], vec![]))
+            .unwrap_err();
         assert!(matches!(err, DependencyError::AlreadyRegistered { .. }));
     }
 
     #[test]
     fn test_apply_plan_idempotent() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![])).unwrap();
+        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![]))
+            .unwrap();
         let plan = reg.resolve_mount("a").unwrap();
 
-        let first  = reg.apply_plan(&plan);
+        let first = reg.apply_plan(&plan);
         let second = reg.apply_plan(&plan);
 
-        assert_eq!(first,  vec!["a"]);
+        assert_eq!(first, vec!["a"]);
         assert!(second.is_empty()); // idempotent — already mounted
     }
 
     #[test]
     fn test_mount_tier_basic() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-a", PluginTier::Core, vec![], vec!["cap-a"])).unwrap();
-        reg.register(make_plugin("core-b", PluginTier::Core, vec!["core-a"], vec!["cap-b"])).unwrap();
+        reg.register(make_plugin(
+            "core-a",
+            PluginTier::Core,
+            vec![],
+            vec!["cap-a"],
+        ))
+        .unwrap();
+        reg.register(make_plugin(
+            "core-b",
+            PluginTier::Core,
+            vec!["core-a"],
+            vec!["cap-b"],
+        ))
+        .unwrap();
 
         let plans = reg.mount_tier(PluginTier::Core).unwrap();
         assert!(reg.is_mounted("core-a"));
@@ -520,8 +576,15 @@ mod tests {
     #[test]
     fn test_mount_tier_ignores_other_tiers() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-1", PluginTier::Core,  vec![], vec![])).unwrap();
-        reg.register(make_plugin("fleet-1", PluginTier::Fleet, vec!["core-1"], vec![])).unwrap();
+        reg.register(make_plugin("core-1", PluginTier::Core, vec![], vec![]))
+            .unwrap();
+        reg.register(make_plugin(
+            "fleet-1",
+            PluginTier::Fleet,
+            vec!["core-1"],
+            vec![],
+        ))
+        .unwrap();
 
         // Mounting Core tier should NOT mount fleet-1.
         reg.mount_tier(PluginTier::Core).unwrap();
@@ -532,8 +595,15 @@ mod tests {
     #[test]
     fn test_mount_tier_cross_tier_deps() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-1", PluginTier::Core,  vec![], vec![])).unwrap();
-        reg.register(make_plugin("fleet-1", PluginTier::Fleet, vec!["core-1"], vec![])).unwrap();
+        reg.register(make_plugin("core-1", PluginTier::Core, vec![], vec![]))
+            .unwrap();
+        reg.register(make_plugin(
+            "fleet-1",
+            PluginTier::Fleet,
+            vec!["core-1"],
+            vec![],
+        ))
+        .unwrap();
 
         // Mounting Fleet tier should auto-resolve Core deps.
         let plans = reg.mount_tier(PluginTier::Fleet).unwrap();
@@ -544,7 +614,8 @@ mod tests {
     #[test]
     fn test_mount_tier_idempotent() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-1", PluginTier::Core, vec![], vec![])).unwrap();
+        reg.register(make_plugin("core-1", PluginTier::Core, vec![], vec![]))
+            .unwrap();
 
         reg.mount_tier(PluginTier::Core).unwrap();
         let plans2 = reg.mount_tier(PluginTier::Core).unwrap();
@@ -555,8 +626,15 @@ mod tests {
     #[test]
     fn test_mount_tier_fail_fast() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-ok",  PluginTier::Core, vec![], vec![])).unwrap();
-        reg.register(make_plugin("core-bad", PluginTier::Core, vec!["nonexistent"], vec![])).unwrap();
+        reg.register(make_plugin("core-ok", PluginTier::Core, vec![], vec![]))
+            .unwrap();
+        reg.register(make_plugin(
+            "core-bad",
+            PluginTier::Core,
+            vec!["nonexistent"],
+            vec![],
+        ))
+        .unwrap();
 
         let err = reg.mount_tier(PluginTier::Core).unwrap_err();
         assert!(matches!(err, DependencyError::MissingDependency { .. }));
@@ -566,9 +644,12 @@ mod tests {
     fn test_mount_tier_respects_dependency_order() {
         let mut reg = PluginRegistry::new();
         // Register in reverse dependency order to test sorting.
-        reg.register(make_plugin("c", PluginTier::Core, vec!["b"], vec![])).unwrap();
-        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec![])).unwrap();
-        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![])).unwrap();
+        reg.register(make_plugin("c", PluginTier::Core, vec!["b"], vec![]))
+            .unwrap();
+        reg.register(make_plugin("b", PluginTier::Core, vec!["a"], vec![]))
+            .unwrap();
+        reg.register(make_plugin("a", PluginTier::Core, vec![], vec![]))
+            .unwrap();
 
         reg.mount_tier(PluginTier::Core).unwrap();
         assert!(reg.is_mounted("a"));
@@ -587,8 +668,20 @@ mod tests {
     #[test]
     fn test_fleet_can_depend_on_core() {
         let mut reg = PluginRegistry::new();
-        reg.register(make_plugin("core-bus", PluginTier::Core,  vec![], vec!["event-bus"])).unwrap();
-        reg.register(make_plugin("fleet-sw", PluginTier::Fleet, vec!["core-bus"], vec![])).unwrap();
+        reg.register(make_plugin(
+            "core-bus",
+            PluginTier::Core,
+            vec![],
+            vec!["event-bus"],
+        ))
+        .unwrap();
+        reg.register(make_plugin(
+            "fleet-sw",
+            PluginTier::Fleet,
+            vec!["core-bus"],
+            vec![],
+        ))
+        .unwrap();
 
         // This should succeed — Fleet depending on Core is legal.
         let plan = reg.resolve_mount("fleet-sw").unwrap();

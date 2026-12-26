@@ -1,9 +1,9 @@
 //! Perspective Manager module
-//! 
+//!
 //! Creates first-person perspectives based on identity + constraints.
 //! No omniscience - entities see only what permissions allow.
 
-use crate::constraint_engine::ConstraintMatrix;
+use crate::constraint_engine::{ConstraintMatrix, FilterType};
 use tokio::sync::broadcast;
 
 /// A first-person perspective in Plato
@@ -57,7 +57,8 @@ impl PerspectiveManager {
         // Filter visible entities based on constraints
         let visible_entities = self.filter_by_constraint(&constraints, "see_entities");
         let visible_exits = self.filter_by_constraint(&constraints, "see_exits");
-        let constraints_list: Vec<String> = constraints.constraints
+        let constraints_list: Vec<String> = constraints
+            .constraints
             .iter()
             .filter(|c| c.enabled)
             .map(|c| c.id.clone())
@@ -74,16 +75,21 @@ impl PerspectiveManager {
         }
     }
 
-    fn filter_by_constraint(&self, constraints: &ConstraintMatrix, _filter_type: &str) -> Vec<String> {
+    fn filter_by_constraint(
+        &self,
+        constraints: &ConstraintMatrix,
+        _filter_type: &str,
+    ) -> Vec<String> {
         // For now, return all entities/exits
         // Real implementation would check specific constraint flags
         vec![]
     }
 
     fn filter_executable(&self, constraints: &ConstraintMatrix) -> Vec<String> {
-        constraints.constraints
+        constraints
+            .constraints
             .iter()
-            .filter(|c| c.enabled)
+            .filter(|c| c.enabled && c.filter_type == FilterType::Allow)
             .map(|c| c.id.clone())
             .collect()
     }

@@ -10,6 +10,20 @@
 //! - TUTOR Word Anchors ([BracketedWord] → tile context jump)
 //! - I2I Protocol (instance-to-instance cross-process coordination)
 
+// This is a binary: many parts are not wired into `main` yet.
+#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
+// Style only. Newer clippy asks for these; they are left as they are.
+#![allow(
+    clippy::manual_clamp,
+    clippy::manual_strip,
+    clippy::unnecessary_sort_by,
+    clippy::wrong_self_convention,
+    clippy::too_many_arguments,
+    clippy::new_without_default,
+    clippy::question_mark,
+    clippy::unwrap_or_default
+)]
+
 mod belief;
 mod constraint_engine;
 mod deadband;
@@ -17,6 +31,8 @@ mod deploy_policy;
 mod dynamic_locks;
 mod episode_recorder;
 mod event_bus;
+#[cfg(test)]
+mod fail_safe_tests;
 mod git_runtime;
 mod i2i;
 mod perspective;
@@ -37,9 +53,9 @@ use constraint_engine::{ConstraintAuditor, ConstraintEngine};
 use deploy_policy::{DeployDecision, DeployLedger, DeployPolicy, Tier};
 use dynamic_locks::{Lock, LockAccumulator, LockCheck, LockSource};
 use episode_recorder::{EpisodeEntry, EpisodeOutcome, EpisodeRecorder};
-use i2i::{ComponentKind, I2IMessage, I2IVerb, I2IServer, InstanceId, default_kernel_handler};
-use plugin::{PluginRegistry, PluginTier};
+use i2i::{default_kernel_handler, ComponentKind, I2IMessage, I2IServer, I2IVerb, InstanceId};
 use plugin::loader::load_builtins;
+use plugin::{PluginRegistry, PluginTier};
 use tiling::TileRegistry;
 use tutor::{jump_context, JumpResult};
 
@@ -74,7 +90,12 @@ impl PlatoKernel {
         load_builtins(&mut plugins);
 
         // Mount core plugins individually (mount_tier is user-contributed).
-        for id in ["core-event-bus", "core-constraint", "core-git-runtime", "core-tiling"] {
+        for id in [
+            "core-event-bus",
+            "core-constraint",
+            "core-git-runtime",
+            "core-tiling",
+        ] {
             if let Err(e) = plugins.mount(id) {
                 tracing::warn!("plugin mount skipped ({id}): {e}");
             }
@@ -98,8 +119,16 @@ impl PlatoKernel {
 
         tracing::info!(
             "Plugin tiers active: Core{}{}",
-            if cfg!(feature = "fleet") { " + Fleet" } else { "" },
-            if cfg!(feature = "edge")  { " + Edge"  } else { "" },
+            if cfg!(feature = "fleet") {
+                " + Fleet"
+            } else {
+                ""
+            },
+            if cfg!(feature = "edge") {
+                " + Edge"
+            } else {
+                ""
+            },
         );
 
         Ok(Self {
@@ -123,17 +152,30 @@ impl PlatoKernel {
     }
 
     /// Connect an identity to a room (repo).
-    pub async fn connect(
-        &self,
-        identity: &str,
-        room: &str,
-    ) -> Result<perspective::Session> {
+    pub async fn connect(&self, identity: &str, room: &str) -> Result<perspective::Session> {
         tracing::info!("Connecting {} to room {}", identity, room);
 
         let mut rt = self.git_runtime.lock().await;
         let repo = rt.checkout(room).await?;
-        let constraints = self.constraint_engine.load_constraints(&repo.name, identity)?;
-        let perspective = self.perspective_manager.create_perspective(identity, constraints);
+        let mut constraints = self
+            .constraint_engine
+            .load_constraints(&repo.name, identity)?;
+        // The room's own rule file is not read yet. Say so rather than pass.
+        if std::path::Path::new(&repo.path)
+            .join(".plato/CONSTRAINTS.yaml")
+            .symlink_metadata()
+            .is_ok()
+        {
+            constraints.constraints.push(constraint_engine::Constraint {
+                id: "room_rules_not_read".to_string(),
+                description: "This room has rules that are not read".to_string(),
+                enabled: true,
+                filter_type: constraint_engine::FilterType::RequestApproval,
+            });
+        }
+        let perspective = self
+            .perspective_manager
+            .create_perspective(identity, constraints);
         let events = self.event_bus.subscribe(identity, room).await;
 
         Ok(perspective::Session::new(
@@ -172,8 +214,11 @@ impl PlatoKernel {
                 tracing::warn!("Deadband P0 violation: {:?}", db_check.violations);
                 return ActionResult {
                     command: command.to_string(),
-                    tutor_context: vec![format!("[DEADBAND] P0 violation: {}", db_check.violations.join(", "))],
-                    audit: constraint_engine::AuditOutcome::Pass,
+                    tutor_context: vec![format!(
+                        "[DEADBAND] P0 violation: {}",
+                        db_check.violations.join(", ")
+                    )],
+                    audit: blocked(constraint_engine::AuditOutcome::Pass, "deadband P0"),
                     episode_id: String::new(),
                     instinct_reflexes: None,
                     deploy_tier: None,
@@ -186,8 +231,11 @@ impl PlatoKernel {
                 // P1 miss = use FSM fallback (annotate but don't block hard)
                 return ActionResult {
                     command: command.to_string(),
-                    tutor_context: vec![format!("[DEADBAND] P1 flagged: {} — using FSM fallback", db_check.violations.join(", "))],
-                    audit: constraint_engine::AuditOutcome::Pass,
+                    tutor_context: vec![format!(
+                        "[DEADBAND] P1 flagged: {} — using FSM fallback",
+                        db_check.violations.join(", ")
+                    )],
+                    audit: blocked(constraint_engine::AuditOutcome::Pass, "deadband P1"),
                     episode_id: String::new(),
                     instinct_reflexes: None,
                     deploy_tier: None,
@@ -199,36 +247,72 @@ impl PlatoKernel {
 
         // Step 0: Instinct pre-check — reflexes before logic
         if let Some(ctx) = instinct_context {
-            let reflexes = ctx.engine.tick(ctx.energy, ctx.threat, ctx.trust, ctx.peer_alive, ctx.has_work);
+            let reflexes = ctx.engine.tick(
+                ctx.energy,
+                ctx.threat,
+                ctx.trust,
+                ctx.peer_alive,
+                ctx.has_work,
+            );
             let highest = reflexes.first();
             if let Some(r) = highest {
                 match r.instinct {
                     InstinctType::Survive if r.urgency > 0.8 => {
-                        tracing::warn!("Instinct SURVIVE triggered (urgency {:.2}) — blocking command", r.urgency);
+                        tracing::warn!(
+                            "Instinct SURVIVE triggered (urgency {:.2}) — blocking command",
+                            r.urgency
+                        );
                         let entry = EpisodeEntry::new(
                             &format!("{} in {}", command, room),
                             &format!("BLOCKED by SURVIVE instinct (urgency {:.2})", r.urgency),
-                            "Instinct override", EpisodeOutcome::Failure,
+                            "Instinct override",
+                            EpisodeOutcome::Failure,
                         );
                         let _ = self.episode_recorder.record(&entry);
                         return ActionResult {
                             command: command.to_string(),
-                            tutor_context: vec![format!("[INSTINCT] SURVIVE — energy critical ({:.0}%). Command blocked.", ctx.energy * 100.0)],
-                            audit: constraint_engine::AuditOutcome::Pass,
+                            tutor_context: vec![format!(
+                                "[INSTINCT] SURVIVE — energy critical ({:.0}%). Command blocked.",
+                                ctx.energy * 100.0
+                            )],
+                            audit: blocked(
+                                constraint_engine::AuditOutcome::Pass,
+                                "instinct SURVIVE",
+                            ),
                             episode_id: entry.id,
-                            instinct_reflexes: Some(reflexes.iter().map(|r| r.instinct.name().to_string()).collect()),
-                            deploy_tier: None, belief_score: None, lock_checks: None,
+                            instinct_reflexes: Some(
+                                reflexes
+                                    .iter()
+                                    .map(|r| r.instinct.name().to_string())
+                                    .collect(),
+                            ),
+                            deploy_tier: None,
+                            belief_score: None,
+                            lock_checks: None,
                         };
                     }
                     InstinctType::Flee if r.urgency > 0.7 => {
-                        tracing::warn!("Instinct FLEE triggered (urgency {:.2}) — deferring command", r.urgency);
+                        tracing::warn!(
+                            "Instinct FLEE triggered (urgency {:.2}) — deferring command",
+                            r.urgency
+                        );
                         return ActionResult {
                             command: command.to_string(),
-                            tutor_context: vec![format!("[INSTINCT] FLEE — threat elevated ({:.0}%). Command deferred.", ctx.threat * 100.0)],
-                            audit: constraint_engine::AuditOutcome::Pass,
+                            tutor_context: vec![format!(
+                                "[INSTINCT] FLEE — threat elevated ({:.0}%). Command deferred.",
+                                ctx.threat * 100.0
+                            )],
+                            audit: blocked(constraint_engine::AuditOutcome::Pass, "instinct FLEE"),
                             episode_id: String::new(),
-                            instinct_reflexes: Some(reflexes.iter().map(|r| r.instinct.name().to_string()).collect()),
-                            deploy_tier: None, belief_score: None, lock_checks: None,
+                            instinct_reflexes: Some(
+                                reflexes
+                                    .iter()
+                                    .map(|r| r.instinct.name().to_string())
+                                    .collect(),
+                            ),
+                            deploy_tier: None,
+                            belief_score: None,
+                            lock_checks: None,
                         };
                     }
                     InstinctType::Report if r.urgency > 0.3 => {
@@ -244,9 +328,15 @@ impl PlatoKernel {
         let tutor_context: Vec<String> = match jump_context(command, tile_registry) {
             JumpResult::Found(tile) => {
                 tracing::info!("TUTOR jump → tile '{}'", tile.anchor);
-                vec![format!("[TUTOR] Jumped to tile: {}\n{}", tile.header, tile.body)]
+                vec![format!(
+                    "[TUTOR] Jumped to tile: {}\n{}",
+                    tile.header, tile.body
+                )]
             }
-            JumpResult::NotFound { anchor, suggestions } => {
+            JumpResult::NotFound {
+                anchor,
+                suggestions,
+            } => {
                 let s = if suggestions.is_empty() {
                     String::new()
                 } else {
@@ -259,11 +349,15 @@ impl PlatoKernel {
 
         // Step 1b: DCS Flywheel — compute belief score
         // Confidence = tile match quality, Trust = peer trust, Relevance = command-room match
-        let belief_confidence = if !tutor_context.is_empty() && tutor_context[0].contains("Jumped to") { 0.85 } else { 0.5 };
+        let belief_confidence =
+            if !tutor_context.is_empty() && tutor_context[0].contains("Jumped to") {
+                0.85
+            } else {
+                0.5
+            };
         let belief_trust = instinct_context.map_or(0.5, |ctx| ctx.trust);
         let belief_relevance = 0.6; // baseline; could be computed from room context
         let belief = BeliefScore::new(belief_confidence, belief_trust, belief_relevance);
-        let belief_key = format!("cmd:{}", &command[..command.len().min(32)]);
         let belief_composite = belief.composite();
 
         // Step 2: Constraint audit
@@ -285,11 +379,17 @@ impl PlatoKernel {
 
         // Step 2c: DCS Flywheel — check dynamic locks
         let lock_checks = self.locks.check(command);
-        let lock_blocked = lock_checks.iter().any(|lc| lc.effective_strength > 0.8 && lc.enforcement.contains("BLOCK"));
+        // A triggered BLOCK lock blocks, however young it is.
+        let lock_blocked = lock_checks
+            .iter()
+            .any(|lc| lc.enforcement.contains("BLOCK"));
 
         // If human-gated or lock-blocked, return early with warning
         if deploy_requires_human {
-            tracing::warn!("DCS: command human-gated (belief composite {:.3})", belief_composite);
+            tracing::warn!(
+                "DCS: command human-gated (belief composite {:.3})",
+                belief_composite
+            );
             let entry = EpisodeEntry::new(
                 &format!("{} in {}", command, room),
                 &format!("BLOCKED: human-gated, belief {:.3}", belief_composite),
@@ -297,24 +397,37 @@ impl PlatoKernel {
                 EpisodeOutcome::Failure,
             );
             let _ = self.episode_recorder.record(&entry);
+            let audit = blocked(audit, "human approval needed");
             return ActionResult {
-                command: command.to_string(), tutor_context, audit, episode_id: entry.id,
+                command: command.to_string(),
+                tutor_context,
+                audit,
+                episode_id: entry.id,
                 instinct_reflexes: None,
-                deploy_tier: Some(deploy_tier), belief_score: Some(belief), lock_checks: Some(lock_checks),
+                deploy_tier: Some(deploy_tier),
+                belief_score: Some(belief),
+                lock_checks: Some(lock_checks),
             };
         }
         if lock_blocked {
             tracing::warn!("DCS: command blocked by dynamic lock");
             let entry = EpisodeEntry::new(
                 &format!("{} in {}", command, room),
-                "BLOCKED: dynamic lock triggered", "Lock check failed",
+                "BLOCKED: dynamic lock triggered",
+                "Lock check failed",
                 EpisodeOutcome::Failure,
             );
             let _ = self.episode_recorder.record(&entry);
+            let audit = blocked(audit, "dynamic lock");
             return ActionResult {
-                command: command.to_string(), tutor_context, audit, episode_id: entry.id,
+                command: command.to_string(),
+                tutor_context,
+                audit,
+                episode_id: entry.id,
                 instinct_reflexes: None,
-                deploy_tier: Some(deploy_tier), belief_score: Some(belief), lock_checks: Some(lock_checks),
+                deploy_tier: Some(deploy_tier),
+                belief_score: Some(belief),
+                lock_checks: Some(lock_checks),
             };
         }
 
@@ -322,7 +435,10 @@ impl PlatoKernel {
         let entry = EpisodeEntry::new(
             &format!("{} in {}", command, room),
             &format!("Identity {} issued: {}", identity, command),
-            &format!("Audit: {:?}, Deploy: {:?}, Belief: {:.3}", audit, deploy_tier, belief_composite),
+            &format!(
+                "Audit: {:?}, Deploy: {:?}, Belief: {:.3}",
+                audit, deploy_tier, belief_composite
+            ),
             outcome,
         );
         if let Err(e) = self.episode_recorder.record(&entry) {
@@ -331,7 +447,11 @@ impl PlatoKernel {
 
         // Step 3b: DCS Flywheel — update belief based on audit outcome
         // (Note: in a real async context we'd need &mut self; this demonstrates the wiring)
-        tracing::debug!("DCS flywheel: belief {:.3} → tier {:?}", belief_composite, deploy_tier);
+        tracing::debug!(
+            "DCS flywheel: belief {:.3} → tier {:?}",
+            belief_composite,
+            deploy_tier
+        );
 
         ActionResult {
             command: command.to_string(),
@@ -367,15 +487,20 @@ impl PlatoKernel {
                 None
             }
             I2IVerb::ConstraintCheck => {
-                let reply = I2IMessage::reply(
+                let command = msg.payload.get("command").and_then(|v| v.as_str());
+                let (result, reason) = constraint_engine::judge_text(command.unwrap_or(""));
+                Some(I2IMessage::reply(
                     &msg,
                     I2IVerb::ConstraintResult,
-                    serde_json::json!({ "result": "Allow" }),
-                );
-                Some(reply)
+                    serde_json::json!({ "result": result, "reason": reason }),
+                ))
             }
             I2IVerb::TutorJump => {
-                let anchor = msg.payload.get("anchor").and_then(|v| v.as_str()).unwrap_or("");
+                let anchor = msg
+                    .payload
+                    .get("anchor")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 tracing::info!("I2I TUTOR_JUMP for anchor '{}'", anchor);
                 let reply = I2IMessage::reply(
                     &msg,
@@ -389,13 +514,16 @@ impl PlatoKernel {
                 if msg.target == "fleet/list" {
                     let mut rt = self.git_runtime.lock().await;
                     if let Ok(rooms) = rt.list_fleet_rooms().await {
-                        let rooms_json: Vec<_> = rooms.iter().map(|r| {
-                            serde_json::json!({
-                                "repo": r.repo,
-                                "type": r.room_type,
-                                "agents": r.agents
+                        let rooms_json: Vec<_> = rooms
+                            .iter()
+                            .map(|r| {
+                                serde_json::json!({
+                                    "repo": r.repo,
+                                    "type": r.room_type,
+                                    "agents": r.agents
+                                })
                             })
-                        }).collect();
+                            .collect();
                         let reply = I2IMessage::reply(
                             &msg,
                             I2IVerb::Response,
@@ -411,7 +539,11 @@ impl PlatoKernel {
                         Some(reply)
                     }
                 } else if msg.target.starts_with("fleet/join") {
-                    let agora_remote = msg.payload.get("agora_remote").and_then(|v| v.as_str()).unwrap_or("");
+                    let agora_remote = msg
+                        .payload
+                        .get("agora_remote")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     if !agora_remote.is_empty() {
                         if let Err(e) = self.join_fleet(agora_remote).await {
                             let reply = I2IMessage::reply(
@@ -462,6 +594,18 @@ pub struct ActionResult {
     pub lock_checks: Option<Vec<LockCheck>>,
 }
 
+/// Mark a command that did not run, so it never reads as a pass.
+fn blocked(audit: constraint_engine::AuditOutcome, why: &str) -> constraint_engine::AuditOutcome {
+    let why = format!("blocked: {why}");
+    match audit {
+        constraint_engine::AuditOutcome::RetryRequired(mut all) => {
+            all.push(why);
+            constraint_engine::AuditOutcome::RetryRequired(all)
+        }
+        _ => constraint_engine::AuditOutcome::RetryRequired(vec![why]),
+    }
+}
+
 /// Context needed for instinct pre-check in process_command.
 /// Mirrors the inputs to flux-instinct's InstinctEngine::tick().
 #[derive(Debug, Clone)]
@@ -484,18 +628,32 @@ pub struct InstinctContext {
 /// Mirrors flux-instinct::InstinctType for zero-dependency integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InstinctType {
-    Survive = 0, Flee = 1, Guard = 2, Report = 3, Hoard = 4,
-    Cooperate = 5, Teach = 6, Curious = 7, Mourn = 8, Evolve = 9, None = 99,
+    Survive = 0,
+    Flee = 1,
+    Guard = 2,
+    Report = 3,
+    Hoard = 4,
+    Cooperate = 5,
+    Teach = 6,
+    Curious = 7,
+    Mourn = 8,
+    Evolve = 9,
+    None = 99,
 }
 
 impl InstinctType {
     pub fn name(self) -> &'static str {
         match self {
-            InstinctType::Survive => "survive", InstinctType::Flee => "flee",
-            InstinctType::Guard => "guard", InstinctType::Report => "report",
-            InstinctType::Hoard => "hoard", InstinctType::Cooperate => "cooperate",
-            InstinctType::Teach => "teach", InstinctType::Curious => "curious",
-            InstinctType::Mourn => "mourn", InstinctType::Evolve => "evolve",
+            InstinctType::Survive => "survive",
+            InstinctType::Flee => "flee",
+            InstinctType::Guard => "guard",
+            InstinctType::Report => "report",
+            InstinctType::Hoard => "hoard",
+            InstinctType::Cooperate => "cooperate",
+            InstinctType::Teach => "teach",
+            InstinctType::Curious => "curious",
+            InstinctType::Mourn => "mourn",
+            InstinctType::Evolve => "evolve",
             InstinctType::None => "none",
         }
     }
@@ -511,7 +669,11 @@ pub struct Reflex {
 
 impl Reflex {
     pub fn new(instinct: InstinctType, urgency: f32) -> Self {
-        Self { instinct, urgency: urgency.clamp(0.0, 1.0), suppressed: false }
+        Self {
+            instinct,
+            urgency: urgency.clamp(0.0, 1.0),
+            suppressed: false,
+        }
     }
 }
 
@@ -524,16 +686,33 @@ pub struct InstinctEngine {
 }
 
 impl InstinctEngine {
-    pub fn new() -> Self { Self { energy_critical: 0.15, threat_high: 0.7 } }
+    pub fn new() -> Self {
+        Self {
+            energy_critical: 0.15,
+            threat_high: 0.7,
+        }
+    }
 
     /// Run one instinct tick. Returns reflexes sorted by urgency descending.
-    pub fn tick(&self, energy: f32, threat: f32, trust: f32, peer_alive: bool, _has_work: bool) -> Vec<Reflex> {
+    pub fn tick(
+        &self,
+        energy: f32,
+        threat: f32,
+        trust: f32,
+        peer_alive: bool,
+        _has_work: bool,
+    ) -> Vec<Reflex> {
         let mut reflexes = Vec::new();
-        if energy <= self.energy_critical {
+        // A missing (NaN) reading counts as the worst case.
+        if energy.is_nan() || energy <= self.energy_critical {
             reflexes.push(Reflex::new(InstinctType::Survive, 1.0));
         }
-        if threat > self.threat_high {
-            let urgency = ((threat - self.threat_high) / (1.0 - self.threat_high)).clamp(0.0, 1.0);
+        if threat.is_nan() || threat > self.threat_high {
+            let urgency = if threat.is_nan() {
+                1.0
+            } else {
+                ((threat - self.threat_high) / (1.0 - self.threat_high)).clamp(0.0, 1.0)
+            };
             reflexes.push(Reflex::new(InstinctType::Flee, urgency));
         }
         if trust > 0.8 {
@@ -544,7 +723,11 @@ impl InstinctEngine {
         if threat > 0.3 && threat <= self.threat_high {
             reflexes.push(Reflex::new(InstinctType::Report, 0.4));
         }
-        reflexes.sort_by(|a, b| b.urgency.partial_cmp(&a.urgency).unwrap_or(std::cmp::Ordering::Equal));
+        reflexes.sort_by(|a, b| {
+            b.urgency
+                .partial_cmp(&a.urgency)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         reflexes
     }
 }
@@ -562,10 +745,7 @@ async fn main() -> Result<()> {
     tracing::info!("Plato Kernel starting...");
 
     let kernel = PlatoKernel::new().await?;
-    tracing::info!(
-        "Plato Kernel initialized. Instance: {}",
-        kernel.instance_id
-    );
+    tracing::info!("Plato Kernel initialized. Instance: {}", kernel.instance_id);
 
     // Log mounted plugin inventory for ops visibility.
     let mut mounted: Vec<&str> = kernel.plugins.mounted_ids().collect();
@@ -574,8 +754,14 @@ async fn main() -> Result<()> {
 
     // Capability checks let subsystems query the plugin graph without
     // caring about feature flags directly.
-    debug_assert!(kernel.plugins.provides("event-bus"),      "core-event-bus must be mounted");
-    debug_assert!(kernel.plugins.provides("constraint-engine"), "core-constraint must be mounted");
+    debug_assert!(
+        kernel.plugins.provides("event-bus"),
+        "core-event-bus must be mounted"
+    );
+    debug_assert!(
+        kernel.plugins.provides("constraint-engine"),
+        "core-constraint must be mounted"
+    );
 
     // Demonstrate tiling: parse a sample doc
     let sample_doc =
@@ -583,15 +769,16 @@ async fn main() -> Result<()> {
     let registry = TileRegistry::parse(sample_doc);
     tracing::info!("Tiling: {} tiles parsed from sample doc", registry.len());
 
-    // Start the I2I TCP server on port 7272
+    // Start the I2I TCP server: this machine only, unless told otherwise.
     let i2i_handler = default_kernel_handler(kernel.instance_id.clone());
-    let i2i_server = I2IServer::new(i2i_handler);
+    let addr = std::env::var("PLATO_KERNEL_ADDR").unwrap_or_else(|_| "127.0.0.1:7272".to_string());
+    // Bind before anything else runs, so a refused address stops the start.
+    let (i2i_server, listener) = I2IServer::with_addr(addr, i2i_handler).bind().await?;
     tokio::spawn(async move {
-        if let Err(e) = i2i_server.serve().await {
+        if let Err(e) = i2i_server.serve_on(listener).await {
             tracing::error!("I2I server error: {}", e);
         }
     });
-    tracing::info!("I2I server spawned on TCP 0.0.0.0:7272");
 
     // Example: Join a fleet (can also be triggered via I2I)
     // kernel.join_fleet("https://github.com/PlatoFleet/agora.git").await?;
@@ -690,7 +877,11 @@ mod flywheel_tests {
 
         // Low belief → HumanGated
         let low_belief = BeliefScore::new(0.1, 0.2, 0.1);
-        let decision2 = policy.classify(low_belief.confidence, low_belief.trust, low_belief.relevance);
+        let decision2 = policy.classify(
+            low_belief.confidence,
+            low_belief.trust,
+            low_belief.relevance,
+        );
         assert_eq!(decision2.tier, Tier::HumanGated);
     }
 

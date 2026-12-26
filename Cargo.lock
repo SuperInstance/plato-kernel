@@ -81,13 +81,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "constraint-theory-core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,11 +289,10 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "plato-kernel"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
- "constraint-theory-core",
  "getrandom",
  "serde",
  "serde_json",

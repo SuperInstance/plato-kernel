@@ -53,15 +53,30 @@ pub struct BridgedResult {
 
 impl BridgedResult {
     pub fn deterministic(content: impl Into<String>, confidence: f64) -> Self {
-        Self { content: content.into(), source: StateSource::Deterministic, confidence, coherence: None }
+        Self {
+            content: content.into(),
+            source: StateSource::Deterministic,
+            confidence,
+            coherence: None,
+        }
     }
 
     pub fn generative(content: impl Into<String>, confidence: f64) -> Self {
-        Self { content: content.into(), source: StateSource::Generative, confidence, coherence: None }
+        Self {
+            content: content.into(),
+            source: StateSource::Generative,
+            confidence,
+            coherence: None,
+        }
     }
 
     pub fn hybrid(content: impl Into<String>, confidence: f64, coherence: f64) -> Self {
-        Self { content: content.into(), source: StateSource::Hybrid, confidence, coherence: Some(coherence) }
+        Self {
+            content: content.into(),
+            source: StateSource::Hybrid,
+            confidence,
+            coherence: Some(coherence),
+        }
     }
 
     /// Whether the result is actionable (confidence above threshold).
@@ -194,11 +209,21 @@ pub trait StateBridge {
     ///
     /// Returns tiles sorted by descending relevance, limited to `limit` results.
     fn score_tiles(&self, tiles: &[TileInput], query: &str, limit: usize) -> Vec<TileScore> {
-        let scores: Vec<TileScore> = tiles.iter()
-            .map(|t| crate::tile_scoring::score_tile(
-                t.tile_id, query, &t.question, &t.answer,
-                &t.tags, &t.domain, t.confidence, t.ghost_score, t.use_count,
-            ))
+        let scores: Vec<TileScore> = tiles
+            .iter()
+            .map(|t| {
+                crate::tile_scoring::score_tile(
+                    t.tile_id,
+                    query,
+                    &t.question,
+                    &t.answer,
+                    &t.tags,
+                    &t.domain,
+                    t.confidence,
+                    t.ghost_score,
+                    t.use_count,
+                )
+            })
             .collect();
         rank_tiles(scores, limit)
     }
@@ -257,7 +282,11 @@ impl DefaultStateBridge {
     }
 
     fn now(&self) -> u64 {
-        if self.current_time_secs > 0 { self.current_time_secs } else { unix_now() }
+        if self.current_time_secs > 0 {
+            self.current_time_secs
+        } else {
+            unix_now()
+        }
     }
 
     /// Extract significant words from text (3+ chars, lowercase).
@@ -290,54 +319,90 @@ impl DefaultStateBridge {
     /// Signal weights (sum = 1.0):
     ///   keyword 0.25 · ghost 0.10 · belief 0.20 · domain 0.15
     ///   frequency 0.08 · temporal 0.15 · controversy 0.07
-    pub fn score_tiles_v2(&self, tiles: &[TileInputV2], query: &str, limit: usize) -> Vec<TileScoreV2> {
-        let mut scores: Vec<TileScoreV2> = tiles.iter()
-            .map(|t| self.score_tile_v2(t, query))
-            .collect();
-        scores.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    pub fn score_tiles_v2(
+        &self,
+        tiles: &[TileInputV2],
+        query: &str,
+        limit: usize,
+    ) -> Vec<TileScoreV2> {
+        let mut scores: Vec<TileScoreV2> =
+            tiles.iter().map(|t| self.score_tile_v2(t, query)).collect();
+        scores.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         scores.truncate(limit);
         scores
     }
 
     fn score_tile_v2(&self, tile: &TileInputV2, query: &str) -> TileScoreV2 {
         let zero = TileScoreV2 {
-            tile_id: tile.tile_id, score: 0.0, keyword: 0.0, ghost: 0.0,
-            belief: 0.0, domain: 0.0, frequency: 0.0, temporal: 0.0, controversy: 0.0,
+            tile_id: tile.tile_id,
+            score: 0.0,
+            keyword: 0.0,
+            ghost: 0.0,
+            belief: 0.0,
+            domain: 0.0,
+            frequency: 0.0,
+            temporal: 0.0,
+            controversy: 0.0,
         };
 
         let query_words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
-        if query_words.is_empty() { return zero; }
+        if query_words.is_empty() {
+            return zero;
+        }
 
         let text = format!("{} {}", tile.question, tile.answer);
         let text_words: Vec<String> = text.split_whitespace().map(|w| w.to_lowercase()).collect();
 
-        let keyword_hits = query_words.iter().filter(|w| text_words.contains(w)).count();
+        let keyword_hits = query_words
+            .iter()
+            .filter(|w| text_words.contains(w))
+            .count();
         let keyword = keyword_hits as f64 / query_words.len() as f64;
-        if keyword < 0.01 { return zero; }
+        if keyword < 0.01 {
+            return zero;
+        }
 
         let ghost = 1.0 - tile.ghost_score;
         let belief = tile.confidence;
 
         let domain_lower = tile.domain.to_lowercase();
-        let domain_hits = query_words.iter().filter(|w| domain_lower.contains(w.as_str())).count();
+        let domain_hits = query_words
+            .iter()
+            .filter(|w| domain_lower.contains(w.as_str()))
+            .count();
         let domain = domain_hits as f64 / query_words.len() as f64;
 
         let frequency = (tile.use_count as f64 / 100.0).min(1.0);
 
-        let (temporal, _status) = self.temporal_signal(tile.refreshed_at_secs, tile.grace_period_secs);
+        let (temporal, _status) =
+            self.temporal_signal(tile.refreshed_at_secs, tile.grace_period_secs);
 
         // Tiles that survived challenges (high controversy + high confidence) get a bonus.
         let controversy = (tile.controversy_score * tile.confidence).min(1.0);
 
-        let score = keyword    * 0.25
-            + ghost       * 0.10
-            + belief      * 0.20
-            + domain      * 0.15
-            + frequency   * 0.08
-            + temporal    * 0.15
+        let score = keyword * 0.25
+            + ghost * 0.10
+            + belief * 0.20
+            + domain * 0.15
+            + frequency * 0.08
+            + temporal * 0.15
             + controversy * 0.07;
 
-        TileScoreV2 { tile_id: tile.tile_id, score, keyword, ghost, belief, domain, frequency, temporal, controversy }
+        TileScoreV2 {
+            tile_id: tile.tile_id,
+            score,
+            keyword,
+            ghost,
+            belief,
+            domain,
+            frequency,
+            temporal,
+            controversy,
+        }
     }
 
     /// Validate a tile against mandatory gates before it enters the tile store.
@@ -365,7 +430,11 @@ impl DefaultStateBridge {
         }
 
         let passed = gates_failed.is_empty();
-        ValidationResult { passed, gates_failed, degraded: !passed }
+        ValidationResult {
+            passed,
+            gates_failed,
+            degraded: !passed,
+        }
     }
 
     /// Register a dependency: changes to `upstream` affect `downstream`.
@@ -428,7 +497,9 @@ impl DefaultStateBridge {
 }
 
 impl Default for DefaultStateBridge {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StateBridge for DefaultStateBridge {
@@ -456,9 +527,7 @@ impl StateBridge for DefaultStateBridge {
         if gen_words.is_empty() || ctx_words.is_empty() {
             return BridgedResult::generative(raw_output, 0.3);
         }
-        let overlap = gen_words.iter()
-            .filter(|w| ctx_words.contains(w))
-            .count();
+        let overlap = gen_words.iter().filter(|w| ctx_words.contains(w)).count();
         let confidence = (overlap as f64 / gen_words.len() as f64).min(1.0).max(0.1);
         BridgedResult::generative(raw_output, confidence)
     }
@@ -469,9 +538,7 @@ impl StateBridge for DefaultStateBridge {
         if det_words.is_empty() || gen_words.is_empty() {
             return 0.0;
         }
-        let overlap = det_words.iter()
-            .filter(|w| gen_words.contains(w))
-            .count();
+        let overlap = det_words.iter().filter(|w| gen_words.contains(w)).count();
         // Jaccard-like: intersection / union
         let union: std::collections::HashSet<String> =
             det_words.iter().chain(gen_words.iter()).cloned().collect();
@@ -521,7 +588,7 @@ mod tests {
         let bridge = DefaultStateBridge::new();
         let result = bridge.from_generative_output(
             "Use Pythagorean snapping for exact coordinates",
-            "constraint theory Pythagorean manifold"
+            "constraint theory Pythagorean manifold",
         );
         assert!(result.confidence >= 0.1); // keyword overlap measured
         assert_eq!(result.source, StateSource::Generative);
@@ -531,7 +598,10 @@ mod tests {
     fn test_default_bridge_coherence_high() {
         let bridge = DefaultStateBridge::new();
         let det = BridgedResult::deterministic("Use constraint snapping for coordinates", 0.9);
-        let gen = BridgedResult::generative("Apply constraint snapping to achieve exact coordinates", 0.8);
+        let gen = BridgedResult::generative(
+            "Apply constraint snapping to achieve exact coordinates",
+            0.8,
+        );
         let coherence = bridge.check_coherence(&det, &gen);
         assert!(coherence > 0.3); // high word overlap
     }
@@ -576,10 +646,19 @@ mod tests {
 
     // ── V2 tests (RED phase) ──────────────────────────────────────────────
 
-    fn make_tile_v2(id: usize, question: &str, answer: &str, domain: &str,
-                    confidence: f64, ghost_score: f64, use_count: u32,
-                    refreshed_at_secs: u64, grace_period_secs: u64,
-                    challenge_count: u32, controversy_score: f64) -> TileInputV2 {
+    fn make_tile_v2(
+        id: usize,
+        question: &str,
+        answer: &str,
+        domain: &str,
+        confidence: f64,
+        ghost_score: f64,
+        use_count: u32,
+        refreshed_at_secs: u64,
+        grace_period_secs: u64,
+        challenge_count: u32,
+        controversy_score: f64,
+    ) -> TileInputV2 {
         TileInputV2 {
             tile_id: id,
             question: question.to_string(),
@@ -601,24 +680,71 @@ mod tests {
     fn test_score_tiles_v2_valid_tile_scores_higher_than_expired() {
         let now = 1_000_000u64;
         let bridge = DefaultStateBridge::new().with_time(now);
-        let fresh = make_tile_v2(0, "constraint theory", "snap to grid", "constraint",
-                                 0.9, 0.0, 10, now - 3600, 43200, 0, 0.0);
-        let expired = make_tile_v2(1, "constraint theory", "snap to grid", "constraint",
-                                   0.9, 0.0, 10, now - 200_000, 43200, 0, 0.0);
+        let fresh = make_tile_v2(
+            0,
+            "constraint theory",
+            "snap to grid",
+            "constraint",
+            0.9,
+            0.0,
+            10,
+            now - 3600,
+            43200,
+            0,
+            0.0,
+        );
+        let expired = make_tile_v2(
+            1,
+            "constraint theory",
+            "snap to grid",
+            "constraint",
+            0.9,
+            0.0,
+            10,
+            now - 200_000,
+            43200,
+            0,
+            0.0,
+        );
         let results = bridge.score_tiles_v2(&[fresh, expired], "constraint theory", 10);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].tile_id, 0, "fresh tile should rank first");
-        assert!(results[0].temporal > results[1].temporal, "fresh tile must have higher temporal signal");
+        assert!(
+            results[0].temporal > results[1].temporal,
+            "fresh tile must have higher temporal signal"
+        );
     }
 
     #[test]
     fn test_score_tiles_v2_controversy_survival_boosts_score() {
         let now = 1_000_000u64;
         let bridge = DefaultStateBridge::new().with_time(now);
-        let contested = make_tile_v2(0, "rust memory safety", "ownership rules", "rust",
-                                     0.9, 0.0, 10, now, 43200, 5, 0.8);
-        let quiet = make_tile_v2(1, "rust memory safety", "ownership rules", "rust",
-                                 0.9, 0.0, 10, now, 43200, 0, 0.0);
+        let contested = make_tile_v2(
+            0,
+            "rust memory safety",
+            "ownership rules",
+            "rust",
+            0.9,
+            0.0,
+            10,
+            now,
+            43200,
+            5,
+            0.8,
+        );
+        let quiet = make_tile_v2(
+            1,
+            "rust memory safety",
+            "ownership rules",
+            "rust",
+            0.9,
+            0.0,
+            10,
+            now,
+            43200,
+            0,
+            0.0,
+        );
         let results = bridge.score_tiles_v2(&[contested, quiet], "rust memory safety", 10);
         assert!(results[0].controversy > results[1].controversy);
         assert!(results[0].score > results[1].score);
@@ -628,12 +754,37 @@ mod tests {
     fn test_score_tiles_v2_low_ghost_score_gives_max_ghost_component() {
         let now = 1_000_000u64;
         let bridge = DefaultStateBridge::new().with_time(now);
-        let live = make_tile_v2(0, "plato tiles", "knowledge graph", "plato",
-                                0.8, 0.0, 5, now, 43200, 0, 0.0);
-        let ghost = make_tile_v2(1, "plato tiles", "knowledge graph", "plato",
-                                 0.8, 1.0, 5, now, 43200, 0, 0.0);
+        let live = make_tile_v2(
+            0,
+            "plato tiles",
+            "knowledge graph",
+            "plato",
+            0.8,
+            0.0,
+            5,
+            now,
+            43200,
+            0,
+            0.0,
+        );
+        let ghost = make_tile_v2(
+            1,
+            "plato tiles",
+            "knowledge graph",
+            "plato",
+            0.8,
+            1.0,
+            5,
+            now,
+            43200,
+            0,
+            0.0,
+        );
         let results = bridge.score_tiles_v2(&[live, ghost], "plato tiles", 10);
-        assert_eq!(results[0].tile_id, 0, "live tile (ghost_score=0) should rank first");
+        assert_eq!(
+            results[0].tile_id, 0,
+            "live tile (ghost_score=0) should rank first"
+        );
         assert!(results[0].ghost > results[1].ghost);
     }
 
@@ -641,7 +792,9 @@ mod tests {
     fn test_score_tiles_v2_empty_query_returns_zero_scores() {
         let now = 1_000_000u64;
         let bridge = DefaultStateBridge::new().with_time(now);
-        let tile = make_tile_v2(0, "anything", "anything", "domain", 0.9, 0.0, 5, now, 43200, 0, 0.0);
+        let tile = make_tile_v2(
+            0, "anything", "anything", "domain", 0.9, 0.0, 5, now, 43200, 0, 0.0,
+        );
         let results = bridge.score_tiles_v2(&[tile], "", 10);
         assert_eq!(results[0].score, 0.0);
     }
@@ -652,11 +805,33 @@ mod tests {
         let grace_secs = 43200u64;
         let bridge = DefaultStateBridge::new().with_time(now);
         // refreshed 90001 seconds ago → just past 1-day valid window, but inside grace
-        let in_grace = make_tile_v2(0, "test tile", "answer", "domain",
-                                    0.9, 0.0, 0, now - 90_001, grace_secs, 0, 0.0);
+        let in_grace = make_tile_v2(
+            0,
+            "test tile",
+            "answer",
+            "domain",
+            0.9,
+            0.0,
+            0,
+            now - 90_001,
+            grace_secs,
+            0,
+            0.0,
+        );
         // refreshed 1 hour ago → fully valid
-        let valid = make_tile_v2(1, "test tile", "answer", "domain",
-                                 0.9, 0.0, 0, now - 3600, grace_secs, 0, 0.0);
+        let valid = make_tile_v2(
+            1,
+            "test tile",
+            "answer",
+            "domain",
+            0.9,
+            0.0,
+            0,
+            now - 3600,
+            grace_secs,
+            0,
+            0.0,
+        );
         let results = bridge.score_tiles_v2(&[in_grace, valid], "test tile", 10);
         assert_eq!(results[0].tile_id, 1, "valid tile should rank first");
         assert!(results[0].temporal > results[1].temporal);
@@ -667,8 +842,19 @@ mod tests {
     #[test]
     fn test_validate_tile_passes_valid_tile() {
         let bridge = DefaultStateBridge::new();
-        let tile = make_tile_v2(0, "what is rust", "a systems language", "programming",
-                                0.9, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(
+            0,
+            "what is rust",
+            "a systems language",
+            "programming",
+            0.9,
+            0.0,
+            5,
+            0,
+            43200,
+            0,
+            0.0,
+        );
         let result = bridge.validate_tile(&tile);
         assert!(result.passed);
         assert!(result.gates_failed.is_empty());
@@ -678,8 +864,19 @@ mod tests {
     #[test]
     fn test_validate_tile_fails_low_confidence() {
         let bridge = DefaultStateBridge::new();
-        let tile = make_tile_v2(0, "what is rust", "a systems language", "programming",
-                                0.1, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(
+            0,
+            "what is rust",
+            "a systems language",
+            "programming",
+            0.1,
+            0.0,
+            5,
+            0,
+            43200,
+            0,
+            0.0,
+        );
         let result = bridge.validate_tile(&tile);
         assert!(!result.passed);
         assert!(result.gates_failed.contains(&"confidence".to_string()));
@@ -689,8 +886,19 @@ mod tests {
     #[test]
     fn test_validate_tile_fails_empty_domain() {
         let bridge = DefaultStateBridge::new();
-        let tile = make_tile_v2(0, "what is rust", "a systems language", "",
-                                0.9, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(
+            0,
+            "what is rust",
+            "a systems language",
+            "",
+            0.9,
+            0.0,
+            5,
+            0,
+            43200,
+            0,
+            0.0,
+        );
         let result = bridge.validate_tile(&tile);
         assert!(!result.passed);
         assert!(result.gates_failed.contains(&"domain_empty".to_string()));
@@ -699,29 +907,42 @@ mod tests {
     #[test]
     fn test_validate_tile_fails_content_too_short() {
         let bridge = DefaultStateBridge::new();
-        let tile = make_tile_v2(0, "hi", "ok", "domain",
-                                0.9, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(0, "hi", "ok", "domain", 0.9, 0.0, 5, 0, 43200, 0, 0.0);
         let result = bridge.validate_tile(&tile);
         assert!(!result.passed);
-        assert!(result.gates_failed.contains(&"content_length_min".to_string()));
+        assert!(result
+            .gates_failed
+            .contains(&"content_length_min".to_string()));
     }
 
     #[test]
     fn test_validate_tile_fails_content_too_long() {
         let bridge = DefaultStateBridge::new();
         let long_content = "x".repeat(100_001);
-        let tile = make_tile_v2(0, &long_content, "answer", "domain",
-                                0.9, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(
+            0,
+            &long_content,
+            "answer",
+            "domain",
+            0.9,
+            0.0,
+            5,
+            0,
+            43200,
+            0,
+            0.0,
+        );
         let result = bridge.validate_tile(&tile);
         assert!(!result.passed);
-        assert!(result.gates_failed.contains(&"content_length_max".to_string()));
+        assert!(result
+            .gates_failed
+            .contains(&"content_length_max".to_string()));
     }
 
     #[test]
     fn test_validate_tile_reports_multiple_failures() {
         let bridge = DefaultStateBridge::new();
-        let tile = make_tile_v2(0, "hi", "ok", "",
-                                0.1, 0.0, 5, 0, 43200, 0, 0.0);
+        let tile = make_tile_v2(0, "hi", "ok", "", 0.1, 0.0, 5, 0, 43200, 0, 0.0);
         let result = bridge.validate_tile(&tile);
         assert!(!result.passed);
         assert!(result.gates_failed.len() >= 2); // confidence + domain_empty + content_length_min
@@ -795,7 +1016,10 @@ mod tests {
     fn test_consensus_check_boundary_exact_threshold() {
         let bridge = DefaultStateBridge::new().with_consensus_threshold(0.7);
         let result = bridge.consensus_check(0.7);
-        assert!(result.consensus_reached, "exact threshold should reach consensus");
+        assert!(
+            result.consensus_reached,
+            "exact threshold should reach consensus"
+        );
     }
 
     // ── existing test kept intact ─────────────────────────────────────────

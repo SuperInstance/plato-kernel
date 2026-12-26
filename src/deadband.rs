@@ -4,7 +4,11 @@
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Priority { P0, P1, P2 }
+pub enum Priority {
+    P0,
+    P1,
+    P2,
+}
 
 #[derive(Debug, Clone)]
 pub struct NegativeSpace {
@@ -30,6 +34,14 @@ pub struct DeadbandCheck {
     pub recommended_channel: Option<String>,
 }
 
+/// Lower case, with runs of white space made into one space.
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub struct DeadbandEngine {
     negatives: Vec<NegativeSpace>,
     channels: HashMap<String, Channel>,
@@ -47,13 +59,13 @@ impl DeadbandEngine {
 
     pub fn seed_defaults(&mut self) {
         let negatives = [
-            ("rm -rf",      "Destructive filesystem wipe",     1.0),
-            ("DROP TABLE",  "Destructive SQL operation",        1.0),
-            ("DELETE FROM", "Mass data deletion",               0.9),
-            ("chmod 777",   "Insecure permission change",       0.8),
-            ("eval(",       "Dynamic code execution",           0.85),
-            ("sudo rm",     "Privileged destructive removal",   0.9),
-            ("> /dev/sda",  "Direct disk write",                1.0),
+            ("rm -rf", "Destructive filesystem wipe", 1.0),
+            ("DROP TABLE", "Destructive SQL operation", 1.0),
+            ("DELETE FROM", "Mass data deletion", 0.9),
+            ("chmod 777", "Insecure permission change", 0.8),
+            ("eval(", "Dynamic code execution", 0.85),
+            ("sudo rm", "Privileged destructive removal", 0.9),
+            ("> /dev/sda", "Direct disk write", 1.0),
         ];
         for (pattern, reason, severity) in negatives {
             self.negatives.push(NegativeSpace {
@@ -65,18 +77,21 @@ impl DeadbandEngine {
         }
 
         let channels = [
-            ("math",     "Mathematical computation",    0.9),
-            ("search",   "Information retrieval",       0.85),
-            ("navigate", "Navigation and routing",      0.8),
-            ("analysis", "Data analysis",               0.85),
-            ("safety",   "Safety and compliance checks",0.95),
+            ("math", "Mathematical computation", 0.9),
+            ("search", "Information retrieval", 0.85),
+            ("navigate", "Navigation and routing", 0.8),
+            ("analysis", "Data analysis", 0.85),
+            ("safety", "Safety and compliance checks", 0.95),
         ];
         for (id, description, confidence) in channels {
-            self.channels.insert(id.to_string(), Channel {
-                id: id.to_string(),
-                description: description.to_string(),
-                confidence,
-            });
+            self.channels.insert(
+                id.to_string(),
+                Channel {
+                    id: id.to_string(),
+                    description: description.to_string(),
+                    confidence,
+                },
+            );
         }
     }
 
@@ -90,53 +105,67 @@ impl DeadbandEngine {
     }
 
     pub fn check_p0(&self, action: &str) -> Vec<String> {
-        let action_lower = action.to_lowercase();
+        let action_lower = normalize(action);
         self.negatives
             .iter()
-            .filter(|n| n.severity >= 0.9 && action_lower.contains(&n.pattern.to_lowercase()))
+            .filter(|n| n.severity >= 0.9 && action_lower.contains(&normalize(&n.pattern)))
             .map(|n| n.pattern.clone())
             .collect()
     }
 
     pub fn mark_channel(&mut self, id: &str, description: &str, confidence: f64) {
-        self.channels.insert(id.to_string(), Channel {
-            id: id.to_string(),
-            description: description.to_string(),
-            confidence,
-        });
+        self.channels.insert(
+            id.to_string(),
+            Channel {
+                id: id.to_string(),
+                description: description.to_string(),
+                confidence,
+            },
+        );
     }
 
     pub fn find_channels(&self, query: &str) -> Vec<&Channel> {
-        let query_words: Vec<String> = query
-            .split_whitespace()
-            .map(|w| w.to_lowercase())
+        let query_words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+
+        let mut matched: Vec<&Channel> = self
+            .channels
+            .values()
+            .filter(|ch| {
+                let ch_id = ch.id.to_lowercase();
+                query_words
+                    .iter()
+                    .any(|word| ch_id.contains(word.as_str()) || word.contains(ch_id.as_str()))
+            })
             .collect();
 
-        let mut matched: Vec<&Channel> = self.channels.values().filter(|ch| {
-            let ch_id = ch.id.to_lowercase();
-            query_words.iter().any(|word| {
-                ch_id.contains(word.as_str()) || word.contains(ch_id.as_str())
-            })
-        }).collect();
-
-        matched.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        matched.sort_by(|a, b| {
+            b.confidence
+                .partial_cmp(&a.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         matched
     }
 
     pub fn check(&self, action: &str) -> DeadbandCheck {
-        let action_lower = action.to_lowercase();
+        let action_lower = normalize(action);
 
         // P0: severity >= 0.9
-        let p0_violations: Vec<String> = self.negatives
+        let p0_violations: Vec<String> = self
+            .negatives
             .iter()
-            .filter(|n| n.severity >= 0.9 && action_lower.contains(&n.pattern.to_lowercase()))
+            .filter(|n| n.severity >= 0.9 && action_lower.contains(&normalize(&n.pattern)))
             .map(|n| n.pattern.clone())
             .collect();
 
         // P1: severity >= 0.7 (but not already in P0)
-        let p1_violations: Vec<String> = self.negatives
+        let p1_violations: Vec<String> = self
+            .negatives
             .iter()
-            .filter(|n| n.severity >= 0.7 && n.severity < 0.9 && action_lower.contains(&n.pattern.to_lowercase()))
+            .filter(|n| {
+                n.severity >= 0.7
+                    && n.severity < 0.9
+                    && action_lower.contains(&normalize(&n.pattern))
+            })
             .map(|n| n.pattern.clone())
             .collect();
 
@@ -179,7 +208,9 @@ impl DeadbandEngine {
 }
 
 impl Default for DeadbandEngine {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -201,7 +232,10 @@ mod tests {
         let check = engine.check("DROP TABLE users");
         assert!(!check.passed);
         assert!(!check.p0_clear);
-        assert!(check.violations.iter().any(|v| v.to_lowercase().contains("drop table")));
+        assert!(check
+            .violations
+            .iter()
+            .any(|v| v.to_lowercase().contains("drop table")));
     }
 
     #[test]
@@ -247,7 +281,9 @@ mod tests {
     #[test]
     fn test_execute_returns_fallback_for_blocked_action() {
         let engine = DeadbandEngine::new();
-        let result = engine.execute("rm -rf /tmp/data", || "BLOCKED: unsafe operation".to_string());
+        let result = engine.execute("rm -rf /tmp/data", || {
+            "BLOCKED: unsafe operation".to_string()
+        });
         assert_eq!(result, "BLOCKED: unsafe operation");
     }
 
@@ -273,8 +309,8 @@ mod tests {
         let engine = DeadbandEngine::new();
         let check = engine.check("chmod 777 /etc/passwd");
         assert!(!check.passed);
-        assert!(check.p0_clear);   // P0 is clear
-        assert!(!check.p1_clear);  // P1 triggered
+        assert!(check.p0_clear); // P0 is clear
+        assert!(!check.p1_clear); // P1 triggered
         assert!(check.violations.iter().any(|v| v.contains("chmod 777")));
     }
 

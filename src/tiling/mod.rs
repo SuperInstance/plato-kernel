@@ -30,7 +30,6 @@ impl KnowledgeTile {
     fn slugify(header: &str) -> String {
         header
             .trim_start_matches('#')
-            .trim()
             .split_whitespace()
             .map(|w| {
                 let mut c = w.chars();
@@ -52,7 +51,11 @@ impl KnowledgeTile {
         while let Some(ch) = chars.next() {
             if ch == '[' {
                 let word: String = chars.by_ref().take_while(|&c| c != ']').collect();
-                if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+                if !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                {
                     anchors.push(word);
                 }
             }
@@ -79,7 +82,10 @@ impl TileRegistry {
         for line in content.lines() {
             if line.starts_with("## ") {
                 // Flush the current tile
-                if !current_body.trim().is_empty() || !tiles.is_empty() || current_header != "Preamble" {
+                if !current_body.trim().is_empty()
+                    || !tiles.is_empty()
+                    || current_header != "Preamble"
+                {
                     let anchor = KnowledgeTile::slugify(&current_header);
                     let word_anchors = KnowledgeTile::extract_word_anchors(&current_body);
                     tiles.push(KnowledgeTile {
@@ -118,7 +124,10 @@ impl TileRegistry {
             .map(|(i, t)| (t.anchor.clone(), i))
             .collect();
 
-        Self { tiles, anchor_index }
+        Self {
+            tiles,
+            anchor_index,
+        }
     }
 
     /// Return the tile at a given prose position.
@@ -148,7 +157,11 @@ impl TileRegistry {
         lookahead: usize,
     ) -> Vec<&KnowledgeTile> {
         let start = current_position.saturating_sub(lookbehind);
-        let end = (current_position + lookahead + 1).min(self.tiles.len());
+        let end = current_position
+            .saturating_add(lookahead)
+            .saturating_add(1)
+            .min(self.tiles.len());
+        let start = start.min(end);
         self.tiles[start..end].iter().collect()
     }
 
