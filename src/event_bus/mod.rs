@@ -134,20 +134,21 @@ impl EventBus {
     pub async fn publish(&self, event: PlatoEvent) {
         let subscribers = self.subscribers.read().await;
 
-        // Send to recipient if subscribed
-        if let Some(sender) = subscribers.get(&event.recipient) {
-            if sender.send(event.clone()).is_err() {
-                // Recipient not receiving, add to DLQ
-                self.dlq.push(event).await;
+        if event.recipient == "broadcast" {
+            for (identity, sender) in subscribers.iter() {
+                if identity.starts_with('@') || identity == "broadcast" {
+                    let _ = sender.send(event.clone());
+                }
             }
             return;
         }
 
-        // Also send to broadcast subscribers
-        for (identity, sender) in subscribers.iter() {
-            if identity.starts_with("@") || identity == "broadcast" {
-                let _ = sender.send(event.clone());
-            }
+        // A message for one recipient goes to them or waits for them.
+        let delivered = subscribers
+            .get(&event.recipient)
+            .is_some_and(|sender| sender.send(event.clone()).is_ok());
+        if !delivered {
+            self.dlq.push(event).await;
         }
     }
 

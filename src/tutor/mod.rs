@@ -84,13 +84,13 @@ pub fn jump_context<'a>(input: &str, registry: &'a TileRegistry) -> JumpResult<'
 
     // Build fuzzy suggestions: anchors whose slug shares a prefix
     let lower = anchor.to_lowercase();
+    let prefix = |s: &str| s.chars().take(4).collect::<String>();
     let suggestions: Vec<String> = registry
         .all()
         .iter()
         .filter(|t| {
             let ta = t.anchor.to_lowercase();
-            ta.starts_with(&lower[..lower.len().min(4)])
-                || lower.starts_with(&ta[..ta.len().min(4)])
+            ta.starts_with(&prefix(&lower)) || lower.starts_with(&prefix(&ta))
         })
         .map(|t| t.anchor.clone())
         .take(5)

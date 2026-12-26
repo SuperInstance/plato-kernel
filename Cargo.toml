@@ -1,12 +1,12 @@
 
 [package]
 name = "plato-kernel"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Plato Kernel - Event sourcing + Constraint-Theory + Git runtime"
 license = "MIT"
 repository = "https://github.com/SuperInstance/plato-kernel"
-exclude = ["crates/", "target/", ".git/"]
+exclude = ["crates/", "docs/", "target/", ".git/"]
 
 [dependencies]
 

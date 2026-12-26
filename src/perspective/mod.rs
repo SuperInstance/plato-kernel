@@ -3,7 +3,7 @@
 //! Creates first-person perspectives based on identity + constraints.
 //! No omniscience - entities see only what permissions allow.
 
-use crate::constraint_engine::ConstraintMatrix;
+use crate::constraint_engine::{ConstraintMatrix, FilterType};
 use tokio::sync::broadcast;
 
 /// A first-person perspective in Plato
@@ -89,7 +89,7 @@ impl PerspectiveManager {
         constraints
             .constraints
             .iter()
-            .filter(|c| c.enabled)
+            .filter(|c| c.enabled && c.filter_type == FilterType::Allow)
             .map(|c| c.id.clone())
             .collect()
     }

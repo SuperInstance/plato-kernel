@@ -98,7 +98,7 @@ impl Command {
 
         let verb = parts[0].to_string();
         let target = parts.get(1).map(|s| s.to_string()).unwrap_or_default();
-        let args = parts[2..].iter().map(|s| s.to_string()).collect();
+        let args = parts.iter().skip(2).map(|s| s.to_string()).collect();
 
         Self { verb, target, args }
     }
@@ -143,56 +143,63 @@ impl ConstraintEngine {
                 Constraint {
                     id: "admin_commands".to_string(),
                     description: "Can execute admin commands".to_string(),
-                    enabled: false,
+                    enabled: true,
                     filter_type: FilterType::Deny,
                 },
             ],
         })
     }
 
-    /// Check a command against the constraint matrix
+    /// Check a command against the constraint matrix.
+    ///
+    /// Every enabled rule is read. Deny wins over RequestApproval, which wins
+    /// over Allow. A restricting rule with an unknown id cannot be judged, so
+    /// it asks for approval. A command with no verb is denied.
     pub fn check(&self, matrix: &ConstraintMatrix, command: &Command) -> ConstraintResult {
-        // Find relevant constraints for this command
-        for constraint in &matrix.constraints {
-            if !constraint.enabled {
-                continue;
-            }
-
-            // Match constraint to command type
-            let matches = match constraint.id.as_str() {
-                "view_room" => command.verb == "look" || command.verb == "examine",
-                "send_tell" => command.verb == "tell" || command.verb == "page",
-                "admin_commands" => {
-                    command.verb.starts_with("@")
-                        || command.verb == "delete"
-                        || command.verb == "create"
-                }
-                _ => false,
-            };
-
-            if matches {
-                match constraint.filter_type {
-                    FilterType::Allow => return ConstraintResult::Allow,
-                    FilterType::Deny => {
-                        return ConstraintResult::Deny(ConstraintViolation {
-                            constraint: constraint.id.clone(),
-                            attempted_action: format!("{} {}", command.verb, command.target),
-                            reason: constraint.description.clone(),
-                        });
-                    }
-                    FilterType::RequestApproval => {
-                        return ConstraintResult::RequestApproval(ApprovalRequest {
-                            constraint: constraint.id.clone(),
-                            attempted_action: format!("{} {}", command.verb, command.target),
-                            approvers: vec!["@admin".to_string()],
-                        });
-                    }
-                }
-            }
+        let verb = command.verb.to_lowercase();
+        let attempted = format!("{} {}", command.verb, command.target);
+        if verb.is_empty() {
+            return ConstraintResult::Deny(ConstraintViolation {
+                constraint: "no_command".to_string(),
+                attempted_action: attempted,
+                reason: "cannot judge: there is no command".to_string(),
+            });
         }
 
-        // Default: allow
-        ConstraintResult::Allow
+        let mut approval = None;
+        for constraint in matrix.constraints.iter().filter(|c| c.enabled) {
+            let matches = match constraint.id.as_str() {
+                "view_room" => Some(verb == "look" || verb == "examine"),
+                "send_tell" => Some(verb == "tell" || verb == "page"),
+                "admin_commands" => {
+                    Some(verb.starts_with('@') || verb == "delete" || verb == "create")
+                }
+                _ => None,
+            };
+            let reason = match (matches, constraint.filter_type) {
+                (Some(false), _) | (_, FilterType::Allow) => continue,
+                (Some(true), FilterType::Deny) => {
+                    return ConstraintResult::Deny(ConstraintViolation {
+                        constraint: constraint.id.clone(),
+                        attempted_action: attempted,
+                        reason: constraint.description.clone(),
+                    });
+                }
+                (Some(true), FilterType::RequestApproval) => constraint.id.clone(),
+                (None, _) => format!("cannot judge: {}", constraint.id),
+            };
+            approval.get_or_insert(reason);
+        }
+
+        match approval {
+            Some(constraint) => ConstraintResult::RequestApproval(ApprovalRequest {
+                constraint,
+                attempted_action: attempted,
+                approvers: vec!["@admin".to_string()],
+            }),
+            // Default: allow
+            None => ConstraintResult::Allow,
+        }
     }
 
     /// Add a constraint to a matrix
@@ -209,6 +216,26 @@ impl ConstraintEngine {
 impl Default for ConstraintEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Judge a command that arrived as text, with the default rules.
+///
+/// Returns the result (`Allow`, `Deny` or `RequestApproval`) and a reason.
+pub fn judge_text(command: &str) -> (&'static str, String) {
+    let safety = crate::deadband::DeadbandEngine::new().check(command);
+    if !safety.passed {
+        return ("Deny", safety.violations.join(", "));
+    }
+    let engine = ConstraintEngine::new();
+    let matrix = match engine.load_constraints("", "") {
+        Ok(matrix) => matrix,
+        Err(e) => return ("Deny", format!("cannot judge: {e}")),
+    };
+    match engine.check(&matrix, &Command::from_string(command)) {
+        ConstraintResult::Allow => ("Allow", String::new()),
+        ConstraintResult::Deny(v) => ("Deny", v.reason),
+        ConstraintResult::RequestApproval(a) => ("RequestApproval", a.constraint),
     }
 }
 
@@ -241,7 +268,18 @@ pub enum AssertionKind {
 impl AssertiveConstraint {
     fn parse_kind(text: &str) -> AssertionKind {
         let lower = text.to_lowercase();
-        if lower.contains("must not") || lower.contains("cannot") || lower.contains("never") {
+        if [
+            "must not",
+            "cannot",
+            "never",
+            "shall not",
+            "may not",
+            "do not",
+            "don't",
+        ]
+        .iter()
+        .any(|v| lower.contains(v))
+        {
             AssertionKind::MustNot
         } else if lower.contains("must") || lower.contains("shall") || lower.contains("always") {
             AssertionKind::Must
@@ -258,7 +296,7 @@ impl AssertiveConstraint {
 /// so that documentation prose doesn't accidentally become constraints.
 pub fn parse_markdown_constraints(content: &str) -> Vec<AssertiveConstraint> {
     let modal_verbs = [
-        "must", "shall", "cannot", "must not", "never", "always", "should",
+        "must", "shall", "cannot", "never", "always", "should", "may not", "do not", "don't",
     ];
 
     content
@@ -333,16 +371,14 @@ impl ConstraintAuditor {
         let mut soft_warnings: Vec<String> = Vec::new();
 
         for c in &self.constraints {
-            let violated = self.check_violated(c, agent_output);
-            if violated {
-                match c.kind {
-                    AssertionKind::Must | AssertionKind::MustNot => {
-                        hard_failures.push(c.source_text.clone());
-                    }
-                    AssertionKind::Should => {
-                        soft_warnings.push(c.source_text.clone());
-                    }
-                }
+            let failure = match self.check_violated(c, agent_output) {
+                Some(false) => continue,
+                Some(true) => c.source_text.clone(),
+                None => format!("cannot judge: {}", c.source_text),
+            };
+            match c.kind {
+                AssertionKind::Must | AssertionKind::MustNot => hard_failures.push(failure),
+                AssertionKind::Should => soft_warnings.push(failure),
             }
         }
 
@@ -355,50 +391,64 @@ impl ConstraintAuditor {
         }
     }
 
-    /// Heuristic violation check.
-    /// For `Must` constraints: looks for key noun/verb phrases from the assertion.
-    /// For `MustNot` constraints: checks that the prohibited token is absent.
-    fn check_violated(&self, constraint: &AssertiveConstraint, output: &str) -> bool {
-        // Extract the key noun phrase: words after "must be" / "must" / "cannot"
-        let lower_pred = constraint.predicate.to_lowercase();
-        let lower_out = output.to_lowercase();
+    /// Heuristic violation check. `None` means the rule cannot be judged.
+    /// For `Must` constraints: looks for the words after "must" and the like.
+    /// For prohibitions: looks for the words after "never" and the like.
+    fn check_violated(&self, constraint: &AssertiveConstraint, output: &str) -> Option<bool> {
+        let rule = constraint
+            .predicate
+            .to_lowercase()
+            .replace("don't", "do not");
+        let output = output.to_lowercase();
 
-        match constraint.kind {
-            AssertionKind::MustNot => {
-                // Find what is prohibited — words after "cannot" or "must not" or "never"
-                for marker in ["must not ", "cannot ", "never "] {
-                    if let Some(pos) = lower_pred.find(marker) {
-                        let prohibited: String = lower_pred[pos + marker.len()..]
-                            .split_whitespace()
-                            .take(2)
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        if lower_out.contains(&prohibited) {
-                            return true;
-                        }
+        if constraint.kind == AssertionKind::MustNot || rule.contains("should not ") {
+            let mut judged = None;
+            for marker in [
+                "must not ",
+                "cannot ",
+                "shall not ",
+                "should not ",
+                "may not ",
+                "do not ",
+                "never ",
+            ] {
+                let skip = [
+                    "be", "been", "being", "contain", "include", "have", "ever", "never",
+                ];
+                let phrase = rule
+                    .find(marker)
+                    .and_then(|pos| key_phrase(&rule[pos + marker.len()..], &skip));
+                if let Some(prohibited) = phrase {
+                    if output.contains(&prohibited) {
+                        return Some(true);
                     }
+                    judged = Some(false);
                 }
-                false
             }
-            AssertionKind::Must | AssertionKind::Should => {
-                // Find what is required — words after "must be" / "must" / "should".
-                // Try most-specific markers first; break after the first match so that
-                // "must be" doesn't also get re-evaluated as "must" with a longer extract.
-                for marker in ["must be ", "must ", "shall ", "should ", "always "] {
-                    if let Some(pos) = lower_pred.find(marker) {
-                        let required: String = lower_pred[pos + marker.len()..]
-                            .split_whitespace()
-                            .take(2)
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        let violated = !required.is_empty() && !lower_out.contains(&required);
-                        return violated; // First matching marker is authoritative
-                    }
-                }
-                false
+            return judged;
+        }
+
+        // Most specific marker first; the first one found decides.
+        for marker in ["must be ", "must ", "shall ", "should ", "always "] {
+            if let Some(pos) = rule.find(marker) {
+                let required = key_phrase(&rule[pos + marker.len()..], &["be", "always"])?;
+                return Some(!output.contains(&required));
             }
         }
+        None
     }
+}
+
+/// The first two words after the leading `skip` words, without punctuation.
+fn key_phrase(text: &str, skip: &[&str]) -> Option<String> {
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .skip_while(|w| skip.contains(w))
+        .take(2)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 #[cfg(test)]

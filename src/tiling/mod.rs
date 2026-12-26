@@ -158,7 +158,11 @@ impl TileRegistry {
         lookahead: usize,
     ) -> Vec<&KnowledgeTile> {
         let start = current_position.saturating_sub(lookbehind);
-        let end = (current_position + lookahead + 1).min(self.tiles.len());
+        let end = current_position
+            .saturating_add(lookahead)
+            .saturating_add(1)
+            .min(self.tiles.len());
+        let start = start.min(end);
         self.tiles[start..end].iter().collect()
     }
 

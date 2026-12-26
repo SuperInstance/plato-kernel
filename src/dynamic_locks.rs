@@ -114,6 +114,9 @@ impl LockAccumulator {
     }
     pub fn check(&self, input: &str) -> Vec<LockCheck> {
         let mut checks = Vec::new();
+        if input.trim().is_empty() {
+            return checks;
+        }
         for lock in self.locks.values() {
             if !lock.is_active(self.min_strength) {
                 continue;
@@ -138,14 +141,8 @@ impl LockAccumulator {
         checks
     }
     pub fn record_observation(&mut self, trigger: &str, enforcement: &str, category: &str) -> u64 {
-        let desc = format!(
-            "Observation: {}",
-            if enforcement.len() > 80 {
-                &enforcement[..80]
-            } else {
-                enforcement
-            }
-        );
+        let short: String = enforcement.chars().take(80).collect();
+        let desc = format!("Observation: {short}");
         self.add(
             Lock::new(&desc, trigger, enforcement, LockSource::Observation).with_category(category),
         )

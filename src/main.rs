@@ -10,6 +10,20 @@
 //! - TUTOR Word Anchors ([BracketedWord] → tile context jump)
 //! - I2I Protocol (instance-to-instance cross-process coordination)
 
+// This is a binary: many parts are not wired into `main` yet.
+#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
+// Style only. Newer clippy asks for these; they are left as they are.
+#![allow(
+    clippy::manual_clamp,
+    clippy::manual_strip,
+    clippy::unnecessary_sort_by,
+    clippy::wrong_self_convention,
+    clippy::too_many_arguments,
+    clippy::new_without_default,
+    clippy::question_mark,
+    clippy::unwrap_or_default
+)]
+
 mod belief;
 mod constraint_engine;
 mod deadband;
@@ -17,6 +31,8 @@ mod deploy_policy;
 mod dynamic_locks;
 mod episode_recorder;
 mod event_bus;
+#[cfg(test)]
+mod fail_safe_tests;
 mod git_runtime;
 mod i2i;
 mod perspective;
@@ -141,9 +157,22 @@ impl PlatoKernel {
 
         let mut rt = self.git_runtime.lock().await;
         let repo = rt.checkout(room).await?;
-        let constraints = self
+        let mut constraints = self
             .constraint_engine
             .load_constraints(&repo.name, identity)?;
+        // The room's own rule file is not read yet. Say so rather than pass.
+        if std::path::Path::new(&repo.path)
+            .join(".plato/CONSTRAINTS.yaml")
+            .symlink_metadata()
+            .is_ok()
+        {
+            constraints.constraints.push(constraint_engine::Constraint {
+                id: "room_rules_not_read".to_string(),
+                description: "This room has rules that are not read".to_string(),
+                enabled: true,
+                filter_type: constraint_engine::FilterType::RequestApproval,
+            });
+        }
         let perspective = self
             .perspective_manager
             .create_perspective(identity, constraints);
@@ -189,7 +218,7 @@ impl PlatoKernel {
                         "[DEADBAND] P0 violation: {}",
                         db_check.violations.join(", ")
                     )],
-                    audit: constraint_engine::AuditOutcome::Pass,
+                    audit: blocked(constraint_engine::AuditOutcome::Pass, "deadband P0"),
                     episode_id: String::new(),
                     instinct_reflexes: None,
                     deploy_tier: None,
@@ -206,7 +235,7 @@ impl PlatoKernel {
                         "[DEADBAND] P1 flagged: {} — using FSM fallback",
                         db_check.violations.join(", ")
                     )],
-                    audit: constraint_engine::AuditOutcome::Pass,
+                    audit: blocked(constraint_engine::AuditOutcome::Pass, "deadband P1"),
                     episode_id: String::new(),
                     instinct_reflexes: None,
                     deploy_tier: None,
@@ -246,7 +275,10 @@ impl PlatoKernel {
                                 "[INSTINCT] SURVIVE — energy critical ({:.0}%). Command blocked.",
                                 ctx.energy * 100.0
                             )],
-                            audit: constraint_engine::AuditOutcome::Pass,
+                            audit: blocked(
+                                constraint_engine::AuditOutcome::Pass,
+                                "instinct SURVIVE",
+                            ),
                             episode_id: entry.id,
                             instinct_reflexes: Some(
                                 reflexes
@@ -270,7 +302,7 @@ impl PlatoKernel {
                                 "[INSTINCT] FLEE — threat elevated ({:.0}%). Command deferred.",
                                 ctx.threat * 100.0
                             )],
-                            audit: constraint_engine::AuditOutcome::Pass,
+                            audit: blocked(constraint_engine::AuditOutcome::Pass, "instinct FLEE"),
                             episode_id: String::new(),
                             instinct_reflexes: Some(
                                 reflexes
@@ -326,7 +358,6 @@ impl PlatoKernel {
         let belief_trust = instinct_context.map_or(0.5, |ctx| ctx.trust);
         let belief_relevance = 0.6; // baseline; could be computed from room context
         let belief = BeliefScore::new(belief_confidence, belief_trust, belief_relevance);
-        let belief_key = format!("cmd:{}", &command[..command.len().min(32)]);
         let belief_composite = belief.composite();
 
         // Step 2: Constraint audit
@@ -348,9 +379,10 @@ impl PlatoKernel {
 
         // Step 2c: DCS Flywheel — check dynamic locks
         let lock_checks = self.locks.check(command);
+        // A triggered BLOCK lock blocks, however young it is.
         let lock_blocked = lock_checks
             .iter()
-            .any(|lc| lc.effective_strength > 0.8 && lc.enforcement.contains("BLOCK"));
+            .any(|lc| lc.enforcement.contains("BLOCK"));
 
         // If human-gated or lock-blocked, return early with warning
         if deploy_requires_human {
@@ -365,6 +397,7 @@ impl PlatoKernel {
                 EpisodeOutcome::Failure,
             );
             let _ = self.episode_recorder.record(&entry);
+            let audit = blocked(audit, "human approval needed");
             return ActionResult {
                 command: command.to_string(),
                 tutor_context,
@@ -385,6 +418,7 @@ impl PlatoKernel {
                 EpisodeOutcome::Failure,
             );
             let _ = self.episode_recorder.record(&entry);
+            let audit = blocked(audit, "dynamic lock");
             return ActionResult {
                 command: command.to_string(),
                 tutor_context,
@@ -453,12 +487,13 @@ impl PlatoKernel {
                 None
             }
             I2IVerb::ConstraintCheck => {
-                let reply = I2IMessage::reply(
+                let command = msg.payload.get("command").and_then(|v| v.as_str());
+                let (result, reason) = constraint_engine::judge_text(command.unwrap_or(""));
+                Some(I2IMessage::reply(
                     &msg,
                     I2IVerb::ConstraintResult,
-                    serde_json::json!({ "result": "Allow" }),
-                );
-                Some(reply)
+                    serde_json::json!({ "result": result, "reason": reason }),
+                ))
             }
             I2IVerb::TutorJump => {
                 let anchor = msg
@@ -559,6 +594,18 @@ pub struct ActionResult {
     pub lock_checks: Option<Vec<LockCheck>>,
 }
 
+/// Mark a command that did not run, so it never reads as a pass.
+fn blocked(audit: constraint_engine::AuditOutcome, why: &str) -> constraint_engine::AuditOutcome {
+    let why = format!("blocked: {why}");
+    match audit {
+        constraint_engine::AuditOutcome::RetryRequired(mut all) => {
+            all.push(why);
+            constraint_engine::AuditOutcome::RetryRequired(all)
+        }
+        _ => constraint_engine::AuditOutcome::RetryRequired(vec![why]),
+    }
+}
+
 /// Context needed for instinct pre-check in process_command.
 /// Mirrors the inputs to flux-instinct's InstinctEngine::tick().
 #[derive(Debug, Clone)]
@@ -656,11 +703,16 @@ impl InstinctEngine {
         _has_work: bool,
     ) -> Vec<Reflex> {
         let mut reflexes = Vec::new();
-        if energy <= self.energy_critical {
+        // A missing (NaN) reading counts as the worst case.
+        if energy.is_nan() || energy <= self.energy_critical {
             reflexes.push(Reflex::new(InstinctType::Survive, 1.0));
         }
-        if threat > self.threat_high {
-            let urgency = ((threat - self.threat_high) / (1.0 - self.threat_high)).clamp(0.0, 1.0);
+        if threat.is_nan() || threat > self.threat_high {
+            let urgency = if threat.is_nan() {
+                1.0
+            } else {
+                ((threat - self.threat_high) / (1.0 - self.threat_high)).clamp(0.0, 1.0)
+            };
             reflexes.push(Reflex::new(InstinctType::Flee, urgency));
         }
         if trust > 0.8 {
@@ -717,15 +769,16 @@ async fn main() -> Result<()> {
     let registry = TileRegistry::parse(sample_doc);
     tracing::info!("Tiling: {} tiles parsed from sample doc", registry.len());
 
-    // Start the I2I TCP server on port 7272
+    // Start the I2I TCP server: this machine only, unless told otherwise.
     let i2i_handler = default_kernel_handler(kernel.instance_id.clone());
-    let i2i_server = I2IServer::new(i2i_handler);
+    let addr = std::env::var("PLATO_KERNEL_ADDR").unwrap_or_else(|_| "127.0.0.1:7272".to_string());
+    // Bind before anything else runs, so a refused address stops the start.
+    let (i2i_server, listener) = I2IServer::with_addr(addr, i2i_handler).bind().await?;
     tokio::spawn(async move {
-        if let Err(e) = i2i_server.serve().await {
+        if let Err(e) = i2i_server.serve_on(listener).await {
             tracing::error!("I2I server error: {}", e);
         }
     });
-    tracing::info!("I2I server spawned on TCP 0.0.0.0:7272");
 
     // Example: Join a fleet (can also be triggered via I2I)
     // kernel.join_fleet("https://github.com/PlatoFleet/agora.git").await?;

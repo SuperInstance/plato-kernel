@@ -34,6 +34,14 @@ pub struct DeadbandCheck {
     pub recommended_channel: Option<String>,
 }
 
+/// Lower case, with runs of white space made into one space.
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub struct DeadbandEngine {
     negatives: Vec<NegativeSpace>,
     channels: HashMap<String, Channel>,
@@ -97,10 +105,10 @@ impl DeadbandEngine {
     }
 
     pub fn check_p0(&self, action: &str) -> Vec<String> {
-        let action_lower = action.to_lowercase();
+        let action_lower = normalize(action);
         self.negatives
             .iter()
-            .filter(|n| n.severity >= 0.9 && action_lower.contains(&n.pattern.to_lowercase()))
+            .filter(|n| n.severity >= 0.9 && action_lower.contains(&normalize(&n.pattern)))
             .map(|n| n.pattern.clone())
             .collect()
     }
@@ -139,13 +147,13 @@ impl DeadbandEngine {
     }
 
     pub fn check(&self, action: &str) -> DeadbandCheck {
-        let action_lower = action.to_lowercase();
+        let action_lower = normalize(action);
 
         // P0: severity >= 0.9
         let p0_violations: Vec<String> = self
             .negatives
             .iter()
-            .filter(|n| n.severity >= 0.9 && action_lower.contains(&n.pattern.to_lowercase()))
+            .filter(|n| n.severity >= 0.9 && action_lower.contains(&normalize(&n.pattern)))
             .map(|n| n.pattern.clone())
             .collect();
 
@@ -156,7 +164,7 @@ impl DeadbandEngine {
             .filter(|n| {
                 n.severity >= 0.7
                     && n.severity < 0.9
-                    && action_lower.contains(&n.pattern.to_lowercase())
+                    && action_lower.contains(&normalize(&n.pattern))
             })
             .map(|n| n.pattern.clone())
             .collect();
