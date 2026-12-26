@@ -30,7 +30,6 @@ impl KnowledgeTile {
     fn slugify(header: &str) -> String {
         header
             .trim_start_matches('#')
-            .trim()
             .split_whitespace()
             .map(|w| {
                 let mut c = w.chars();
