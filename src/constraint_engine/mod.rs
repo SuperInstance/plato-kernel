@@ -95,11 +95,11 @@ impl Command {
                 args: vec![],
             };
         }
-        
+
         let verb = parts[0].to_string();
         let target = parts.get(1).map(|s| s.to_string()).unwrap_or_default();
         let args = parts[2..].iter().map(|s| s.to_string()).collect();
-        
+
         Self { verb, target, args }
     }
 }
@@ -117,7 +117,11 @@ impl ConstraintEngine {
     }
 
     /// Load constraints for an identity in a room (from repo's .plato/CONSTRAINTS.yaml)
-    pub fn load_constraints(&self, room_name: &str, identity: &str) -> Result<ConstraintMatrix, anyhow::Error> {
+    pub fn load_constraints(
+        &self,
+        room_name: &str,
+        identity: &str,
+    ) -> Result<ConstraintMatrix, anyhow::Error> {
         // For now, return a default matrix
         // Real implementation would read from repo's .plato/CONSTRAINTS.yaml
         Ok(ConstraintMatrix {
@@ -158,7 +162,11 @@ impl ConstraintEngine {
             let matches = match constraint.id.as_str() {
                 "view_room" => command.verb == "look" || command.verb == "examine",
                 "send_tell" => command.verb == "tell" || command.verb == "page",
-                "admin_commands" => command.verb.starts_with("@") || command.verb == "delete" || command.verb == "create",
+                "admin_commands" => {
+                    command.verb.starts_with("@")
+                        || command.verb == "delete"
+                        || command.verb == "create"
+                }
                 _ => false,
             };
 
@@ -188,7 +196,11 @@ impl ConstraintEngine {
     }
 
     /// Add a constraint to a matrix
-    pub fn add_constraint(&mut self, mut matrix: ConstraintMatrix, constraint: Constraint) -> ConstraintMatrix {
+    pub fn add_constraint(
+        &mut self,
+        mut matrix: ConstraintMatrix,
+        constraint: Constraint,
+    ) -> ConstraintMatrix {
         matrix.constraints.push(constraint);
         matrix
     }
@@ -245,7 +257,9 @@ impl AssertiveConstraint {
 /// Non-modal bullets and headers are ignored — this is intentionally narrow
 /// so that documentation prose doesn't accidentally become constraints.
 pub fn parse_markdown_constraints(content: &str) -> Vec<AssertiveConstraint> {
-    let modal_verbs = ["must", "shall", "cannot", "must not", "never", "always", "should"];
+    let modal_verbs = [
+        "must", "shall", "cannot", "must not", "never", "always", "should",
+    ];
 
     content
         .lines()
@@ -394,23 +408,21 @@ mod tests {
     #[test]
     fn test_basic_constraint_check() {
         let engine = ConstraintEngine::new();
-        
+
         let matrix = ConstraintMatrix {
             identity: "@test".to_string(),
             room: "test-room".to_string(),
-            constraints: vec![
-                Constraint {
-                    id: "send_tell".to_string(),
-                    description: "Can send tells".to_string(),
-                    enabled: true,
-                    filter_type: FilterType::Allow,
-                },
-            ],
+            constraints: vec![Constraint {
+                id: "send_tell".to_string(),
+                description: "Can send tells".to_string(),
+                enabled: true,
+                filter_type: FilterType::Allow,
+            }],
         };
-        
+
         let cmd = Command::new("tell", "@other", vec!["Hello"]);
         let result = engine.check(&matrix, &cmd);
-        
+
         assert_eq!(result, ConstraintResult::Allow);
     }
 
@@ -430,7 +442,10 @@ mod tests {
         let auditor = ConstraintAuditor::from_markdown(md);
         // Lowercase output → fails "must be capitalized" (heuristic: "capitalized" absent)
         let result = auditor.audit("hello world");
-        assert_eq!(result, AuditOutcome::RetryRequired(vec!["Output must be capitalized".to_string()]));
+        assert_eq!(
+            result,
+            AuditOutcome::RetryRequired(vec!["Output must be capitalized".to_string()])
+        );
     }
 
     #[test]

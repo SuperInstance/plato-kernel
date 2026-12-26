@@ -87,7 +87,11 @@ pub struct InstanceId {
 
 impl InstanceId {
     pub fn new(kind: ComponentKind, name: &str, host: &str) -> Self {
-        Self { kind, name: name.to_string(), host: host.to_string() }
+        Self {
+            kind,
+            name: name.to_string(),
+            host: host.to_string(),
+        }
     }
 
     pub fn local_kernel(name: &str) -> Self {
@@ -146,11 +150,7 @@ impl I2IMessage {
     }
 
     /// Construct a reply to a previous message, preserving the correlation nonce.
-    pub fn reply(
-        original: &I2IMessage,
-        verb: I2IVerb,
-        payload: serde_json::Value,
-    ) -> Self {
+    pub fn reply(original: &I2IMessage, verb: I2IVerb, payload: serde_json::Value) -> Self {
         Self {
             version: I2I_VERSION.to_string(),
             verb,
@@ -206,10 +206,15 @@ impl I2IMessage {
             if line.is_empty() {
                 break;
             }
-            if let Some(v) = line.strip_prefix("From: ") { from_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("To: ") { to_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("Nonce: ") { nonce_str = v.to_string(); }
-            else if let Some(v) = line.strip_prefix("Timestamp: ") { ts_str = v.to_string(); }
+            if let Some(v) = line.strip_prefix("From: ") {
+                from_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("To: ") {
+                to_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("Nonce: ") {
+                nonce_str = v.to_string();
+            } else if let Some(v) = line.strip_prefix("Timestamp: ") {
+                ts_str = v.to_string();
+            }
         }
 
         // Remaining lines = JSON payload
@@ -221,7 +226,9 @@ impl I2IMessage {
         };
 
         let nonce = Uuid::parse_str(&nonce_str).unwrap_or_else(|_| Uuid::new_v4());
-        let timestamp = ts_str.parse::<DateTime<Utc>>().unwrap_or_else(|_| Utc::now());
+        let timestamp = ts_str
+            .parse::<DateTime<Utc>>()
+            .unwrap_or_else(|_| Utc::now());
 
         // Parse InstanceId strings (best-effort)
         let from = parse_instance_id(&from_str);
@@ -245,9 +252,12 @@ fn parse_instance_id(s: &str) -> InstanceId {
     // Expected: "kind/name@host"
     let (kind_name, host) = s.split_once('@').unwrap_or((s, "localhost"));
     let (kind_str, name) = kind_name.split_once('/').unwrap_or(("unknown", kind_name));
-    let kind = serde_json::from_str(&format!("\"{}\"", kind_str))
-        .unwrap_or(ComponentKind::Unknown);
-    InstanceId { kind, name: name.to_string(), host: host.to_string() }
+    let kind = serde_json::from_str(&format!("\"{}\"", kind_str)).unwrap_or(ComponentKind::Unknown);
+    InstanceId {
+        kind,
+        name: name.to_string(),
+        host: host.to_string(),
+    }
 }
 
 /// Errors from parsing I2I wire format.
@@ -326,10 +336,7 @@ impl I2IServer {
 }
 
 /// Handle a single TCP connection: read I2I messages, dispatch, reply.
-async fn handle_connection(
-    stream: TcpStream,
-    handler: MessageHandler,
-) -> anyhow::Result<()> {
+async fn handle_connection(stream: TcpStream, handler: MessageHandler) -> anyhow::Result<()> {
     let (reader_half, mut writer_half) = stream.into_split();
     let mut lines = BufReader::new(reader_half).lines();
 

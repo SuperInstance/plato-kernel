@@ -1,5 +1,5 @@
 //! Event Sourcing Bus module
-//! 
+//!
 //! Handles async pub/sub communication with replay and DLQ support.
 
 use chrono::{DateTime, Utc};
@@ -22,10 +22,23 @@ pub enum ChannelType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum EventPayload {
-    Tell { message: String, urgency: Urgency },
-    StateChange { field: String, old: String, new: String },
-    SkillInvocation { skill: String, params: serde_json::Value },
-    ConstraintViolation { constraint: String, attempted_action: String },
+    Tell {
+        message: String,
+        urgency: Urgency,
+    },
+    StateChange {
+        field: String,
+        old: String,
+        new: String,
+    },
+    SkillInvocation {
+        skill: String,
+        params: serde_json::Value,
+    },
+    ConstraintViolation {
+        constraint: String,
+        attempted_action: String,
+    },
 }
 
 /// Urgency level for tells
@@ -42,8 +55,8 @@ pub enum Urgency {
 pub struct PlatoEvent {
     pub id: Uuid,
     pub timestamp: DateTime<Utc>,
-    pub sender: String,      // @casey or @agent-name
-    pub recipient: String,   // @casey or @agent-name or "broadcast"
+    pub sender: String,    // @casey or @agent-name
+    pub recipient: String, // @casey or @agent-name or "broadcast"
     pub channel: ChannelType,
     pub payload: EventPayload,
     pub context: EventContext,
@@ -78,7 +91,8 @@ impl DeadLetterQueue {
     /// Get all undelivered events for a recipient
     pub async fn get_for(&self, recipient: &str) -> Vec<PlatoEvent> {
         let events = self.events.read().await;
-        events.iter()
+        events
+            .iter()
             .filter(|e| e.recipient == recipient)
             .cloned()
             .collect()
@@ -108,18 +122,18 @@ impl EventBus {
     /// Subscribe to events for an identity
     pub async fn subscribe(&self, identity: &str, _room: &str) -> broadcast::Receiver<PlatoEvent> {
         let mut subscribers = self.subscribers.write().await;
-        
+
         // Create a new channel for this identity
         let (sender, receiver) = broadcast::channel(100);
         subscribers.insert(identity.to_string(), sender);
-        
+
         receiver
     }
 
     /// Publish an event
     pub async fn publish(&self, event: PlatoEvent) {
         let subscribers = self.subscribers.read().await;
-        
+
         // Send to recipient if subscribed
         if let Some(sender) = subscribers.get(&event.recipient) {
             if sender.send(event.clone()).is_err() {
@@ -128,7 +142,7 @@ impl EventBus {
             }
             return;
         }
-        
+
         // Also send to broadcast subscribers
         for (identity, sender) in subscribers.iter() {
             if identity.starts_with("@") || identity == "broadcast" {

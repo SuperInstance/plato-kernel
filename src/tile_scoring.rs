@@ -23,10 +23,7 @@ pub fn score_tile(
     ghost_score: f64,
     use_count: u32,
 ) -> TileScore {
-    let query_words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
+    let query_words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
 
     if query_words.is_empty() {
         return TileScore {
@@ -46,7 +43,10 @@ pub fn score_tile(
         .map(|w| w.to_lowercase())
         .collect();
 
-    let keyword_hits = query_words.iter().filter(|w| text_words.contains(w)).count();
+    let keyword_hits = query_words
+        .iter()
+        .filter(|w| text_words.contains(w))
+        .count();
     let keyword_component = keyword_hits as f64 / query_words.len() as f64;
 
     // Early exit if keyword component is essentially zero
@@ -66,7 +66,10 @@ pub fn score_tile(
     let belief_component = confidence;
 
     let domain_lower = domain.to_lowercase();
-    let domain_hits = query_words.iter().filter(|w| domain_lower.contains(w.as_str())).count();
+    let domain_hits = query_words
+        .iter()
+        .filter(|w| domain_lower.contains(w.as_str()))
+        .count();
     let domain_component = domain_hits as f64 / query_words.len() as f64;
 
     let frequency_component = (use_count as f64 / 100.0).min(1.0);
@@ -89,7 +92,11 @@ pub fn score_tile(
 }
 
 pub fn rank_tiles(mut scores: Vec<TileScore>, limit: usize) -> Vec<TileScore> {
-    scores.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    scores.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     scores.truncate(limit);
     scores
 }
@@ -207,9 +214,39 @@ mod tests {
 
     #[test]
     fn test_rank_tiles_returns_correct_order_and_limit() {
-        let s1 = score_tile(0, "hello world", "hello world example", "world is round", &[], "general", 0.9, 0.0, 50);
-        let s2 = score_tile(1, "hello world", "hello world advanced", "learn more about the world", &[], "advanced", 0.5, 0.5, 10);
-        let s3 = score_tile(2, "hello world", "hello world beginner", "start with hello in the world", &[], "beginner", 0.7, 0.2, 20);
+        let s1 = score_tile(
+            0,
+            "hello world",
+            "hello world example",
+            "world is round",
+            &[],
+            "general",
+            0.9,
+            0.0,
+            50,
+        );
+        let s2 = score_tile(
+            1,
+            "hello world",
+            "hello world advanced",
+            "learn more about the world",
+            &[],
+            "advanced",
+            0.5,
+            0.5,
+            10,
+        );
+        let s3 = score_tile(
+            2,
+            "hello world",
+            "hello world beginner",
+            "start with hello in the world",
+            &[],
+            "beginner",
+            0.7,
+            0.2,
+            20,
+        );
 
         let scores = vec![s1.clone(), s2.clone(), s3.clone()];
         let ranked = rank_tiles(scores, 2);
@@ -282,7 +319,17 @@ mod tests {
 
     #[test]
     fn test_rank_tiles_limit_larger_than_input() {
-        let s1 = score_tile(0, "hello world", "hello world", "world", &[], "general", 0.9, 0.0, 50);
+        let s1 = score_tile(
+            0,
+            "hello world",
+            "hello world",
+            "world",
+            &[],
+            "general",
+            0.9,
+            0.0,
+            50,
+        );
         let scores = vec![s1];
         let ranked = rank_tiles(scores, 10);
         assert_eq!(ranked.len(), 1);

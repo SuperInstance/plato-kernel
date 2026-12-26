@@ -1,10 +1,10 @@
 //! Git Runtime module
-//! 
+//!
 //! Implements repo-as-room loading via cocapn protocol with fleet-wide discovery.
 
-use std::process::Command;
-use serde::Deserialize;
 use anyhow::Result;
+use serde::Deserialize;
+use std::process::Command;
 
 /// Fleet index entry from the Agora's plato-index.yaml
 #[derive(Debug, Clone, Deserialize)]
@@ -49,7 +49,7 @@ impl GitRuntime {
     /// Join the fleet by checking out the Agora (meta-repo) and loading the fleet index
     pub async fn join_fleet(&mut self, agora_remote: &str) -> Result<()> {
         let agora_path = format!("{}/agora", self.workspace);
-        
+
         // Check if Agora exists locally, clone or pull
         let exists = std::path::Path::new(&agora_path).exists();
         if exists {
@@ -63,18 +63,21 @@ impl GitRuntime {
                 .output()?;
             tracing::info!("Cloned Agora: {}", String::from_utf8_lossy(&output.stderr));
         }
-        
+
         // Load and parse the fleet index
         let index_path = format!("{}/plato-index.yaml", agora_path);
         if std::path::Path::new(&index_path).exists() {
             let index_content = std::fs::read_to_string(&index_path)?;
             let fleet_index: FleetIndex = serde_yaml::from_str(&index_content)?;
             self.fleet_index = Some(fleet_index);
-            tracing::info!("Loaded fleet index with {} rooms", self.fleet_index.as_ref().map_or(0, |f| f.rooms.len()));
+            tracing::info!(
+                "Loaded fleet index with {} rooms",
+                self.fleet_index.as_ref().map_or(0, |f| f.rooms.len())
+            );
         } else {
             tracing::warn!("Agora missing plato-index.yaml, fleet discovery disabled");
         }
-        
+
         self.agora_path = Some(agora_path);
         Ok(())
     }
@@ -83,7 +86,9 @@ impl GitRuntime {
     pub async fn list_fleet_rooms(&self) -> Result<&[FleetRoom]> {
         match &self.fleet_index {
             Some(index) => Ok(&index.rooms),
-            None => Err(anyhow::anyhow!("Not joined to a fleet, call join_fleet first"))
+            None => Err(anyhow::anyhow!(
+                "Not joined to a fleet, call join_fleet first"
+            )),
         }
     }
 
@@ -91,7 +96,9 @@ impl GitRuntime {
     pub async fn checkout(&self, room: &str) -> Result<Repo> {
         // Try to find the room in the fleet index first
         let remote = if let Some(index) = &self.fleet_index {
-            index.rooms.iter()
+            index
+                .rooms
+                .iter()
                 .find(|r| r.repo.ends_with(&format!("/{}", room)) || r.repo == room)
                 .map(|r| format!("https://{}.git", r.repo))
                 .unwrap_or_else(|| format!("https://github.com/SuperInstance/{}.git", room))
@@ -100,26 +107,35 @@ impl GitRuntime {
         };
 
         let repo_path = format!("{}/{}", self.workspace, room);
-        
+
         // Check if repo exists locally
         let exists = std::path::Path::new(&repo_path).exists();
-        
+
         if exists {
             // Pull latest
             let output = Command::new("git")
                 .args(["-C", &repo_path, "pull", "origin", "main"])
                 .output()?;
-            
-            tracing::info!("Pulled {}: {}", room, String::from_utf8_lossy(&output.stderr));
+
+            tracing::info!(
+                "Pulled {}: {}",
+                room,
+                String::from_utf8_lossy(&output.stderr)
+            );
         } else {
             // Clone the repo
             let output = Command::new("git")
                 .args(["clone", &remote, &repo_path])
                 .output()?;
-            
-            tracing::info!("Cloned {} from {}: {}", room, remote, String::from_utf8_lossy(&output.stderr));
+
+            tracing::info!(
+                "Cloned {} from {}: {}",
+                room,
+                remote,
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        
+
         Ok(Repo {
             name: room.to_string(),
             path: repo_path,
@@ -130,7 +146,7 @@ impl GitRuntime {
     /// Get the room's constraint file
     pub async fn get_constraints(&self, repo: &Repo) -> Result<String> {
         let constraints_path = format!("{}/.plato/CONSTRAINTS.yaml", repo.path);
-        
+
         if std::path::Path::new(&constraints_path).exists() {
             Ok(std::fs::read_to_string(&constraints_path)?)
         } else {
@@ -142,7 +158,7 @@ impl GitRuntime {
     /// Get room description from ROOM.md
     pub async fn get_room_description(&self, repo: &Repo) -> Result<String> {
         let room_path = format!("{}/ROOM.md", repo.path);
-        
+
         if std::path::Path::new(&room_path).exists() {
             Ok(std::fs::read_to_string(&room_path)?)
         } else {

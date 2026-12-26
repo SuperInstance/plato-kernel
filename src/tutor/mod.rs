@@ -19,7 +19,10 @@ pub enum JumpResult<'a> {
     /// Found the target tile — inject this into agent context.
     Found(&'a KnowledgeTile),
     /// No tile matched this anchor; return suggestions.
-    NotFound { anchor: String, suggestions: Vec<String> },
+    NotFound {
+        anchor: String,
+        suggestions: Vec<String>,
+    },
     /// The input contained no word anchors.
     NoAnchors,
 }
@@ -47,7 +50,9 @@ pub fn extract_anchors(input: &str) -> Vec<String> {
                 let is_md_link = after < chars.len() && chars[after] == '(';
                 if !is_md_link
                     && !word.is_empty()
-                    && word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                    && word
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
                 {
                     anchors.push(word);
                 }
@@ -84,7 +89,8 @@ pub fn jump_context<'a>(input: &str, registry: &'a TileRegistry) -> JumpResult<'
         .iter()
         .filter(|t| {
             let ta = t.anchor.to_lowercase();
-            ta.starts_with(&lower[..lower.len().min(4)]) || lower.starts_with(&ta[..ta.len().min(4)])
+            ta.starts_with(&lower[..lower.len().min(4)])
+                || lower.starts_with(&ta[..ta.len().min(4)])
         })
         .map(|t| t.anchor.clone())
         .take(5)
@@ -169,7 +175,10 @@ mod tests {
         let reg = TileRegistry::parse(DOC);
         let result = jump_context("review [Payment]", &reg);
         match result {
-            JumpResult::NotFound { anchor, suggestions } => {
+            JumpResult::NotFound {
+                anchor,
+                suggestions,
+            } => {
                 assert_eq!(anchor, "Payment");
                 assert!(!suggestions.is_empty());
             }

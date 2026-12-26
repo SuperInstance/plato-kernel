@@ -12,7 +12,11 @@ pub enum BeliefDimension {
 
 impl BeliefDimension {
     pub fn all() -> &'static [BeliefDimension] {
-        &[BeliefDimension::Confidence, BeliefDimension::Trust, BeliefDimension::Relevance]
+        &[
+            BeliefDimension::Confidence,
+            BeliefDimension::Trust,
+            BeliefDimension::Relevance,
+        ]
     }
     pub fn name(&self) -> &'static str {
         match self {
@@ -31,19 +35,37 @@ pub struct BeliefScore {
 }
 
 impl Default for BeliefScore {
-    fn default() -> Self { Self { confidence: 0.5, trust: 0.5, relevance: 0.5 } }
+    fn default() -> Self {
+        Self {
+            confidence: 0.5,
+            trust: 0.5,
+            relevance: 0.5,
+        }
+    }
 }
 
 impl BeliefScore {
     pub fn new(confidence: f32, trust: f32, relevance: f32) -> Self {
-        Self { confidence: confidence.max(0.0).min(1.0), trust: trust.max(0.0).min(1.0), relevance: relevance.max(0.0).min(1.0) }
+        Self {
+            confidence: confidence.max(0.0).min(1.0),
+            trust: trust.max(0.0).min(1.0),
+            relevance: relevance.max(0.0).min(1.0),
+        }
     }
     pub fn get(&self, dim: BeliefDimension) -> f32 {
-        match dim { BeliefDimension::Confidence => self.confidence, BeliefDimension::Trust => self.trust, BeliefDimension::Relevance => self.relevance }
+        match dim {
+            BeliefDimension::Confidence => self.confidence,
+            BeliefDimension::Trust => self.trust,
+            BeliefDimension::Relevance => self.relevance,
+        }
     }
     pub fn set(&mut self, dim: BeliefDimension, value: f32) {
         let v = value.max(0.0).min(1.0);
-        match dim { BeliefDimension::Confidence => self.confidence = v, BeliefDimension::Trust => self.trust = v, BeliefDimension::Relevance => self.relevance = v }
+        match dim {
+            BeliefDimension::Confidence => self.confidence = v,
+            BeliefDimension::Trust => self.trust = v,
+            BeliefDimension::Relevance => self.relevance = v,
+        }
     }
     pub fn positive_evidence(&mut self, dim: BeliefDimension, strength: f32) {
         let current = self.get(dim);
@@ -73,23 +95,51 @@ pub struct BeliefStore {
 }
 
 impl BeliefStore {
-    pub fn new() -> Self { Self { beliefs: HashMap::new(), decay_per_tick: 0.02 } }
-    pub fn with_decay(decay_per_tick: f32) -> Self { Self { beliefs: HashMap::new(), decay_per_tick } }
-    pub fn set(&mut self, key: &str, score: BeliefScore) { self.beliefs.insert(key.to_string(), score); }
-    pub fn get(&self, key: &str) -> Option<BeliefScore> { self.beliefs.get(key).copied() }
+    pub fn new() -> Self {
+        Self {
+            beliefs: HashMap::new(),
+            decay_per_tick: 0.02,
+        }
+    }
+    pub fn with_decay(decay_per_tick: f32) -> Self {
+        Self {
+            beliefs: HashMap::new(),
+            decay_per_tick,
+        }
+    }
+    pub fn set(&mut self, key: &str, score: BeliefScore) {
+        self.beliefs.insert(key.to_string(), score);
+    }
+    pub fn get(&self, key: &str) -> Option<BeliefScore> {
+        self.beliefs.get(key).copied()
+    }
     pub fn reinforce(&mut self, key: &str, dim: BeliefDimension, strength: f32) {
-        self.beliefs.entry(key.to_string()).or_insert_with(BeliefScore::default).positive_evidence(dim, strength);
+        self.beliefs
+            .entry(key.to_string())
+            .or_insert_with(BeliefScore::default)
+            .positive_evidence(dim, strength);
     }
     pub fn undermine(&mut self, key: &str, dim: BeliefDimension, strength: f32) {
-        self.beliefs.entry(key.to_string()).or_insert_with(BeliefScore::default).negative_evidence(dim, strength);
+        self.beliefs
+            .entry(key.to_string())
+            .or_insert_with(BeliefScore::default)
+            .negative_evidence(dim, strength);
     }
     pub fn tick(&mut self) {
-        for score in self.beliefs.values_mut() { score.decay(self.decay_per_tick); }
+        for score in self.beliefs.values_mut() {
+            score.decay(self.decay_per_tick);
+        }
     }
-    pub fn len(&self) -> usize { self.beliefs.len() }
-    pub fn is_empty(&self) -> bool { self.beliefs.is_empty() }
+    pub fn len(&self) -> usize {
+        self.beliefs.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.beliefs.is_empty()
+    }
 }
 
 impl Default for BeliefStore {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
