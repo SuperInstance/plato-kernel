@@ -31,6 +31,13 @@ pub struct Repo {
     pub remote: String,
 }
 
+/// A folder of your own, not a shared one: `.plato/workspace` in your home
+/// folder, or in the current folder if there is no home.
+fn default_workspace() -> String {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    format!("{}/.plato/workspace", home.as_deref().unwrap_or("."))
+}
+
 /// A room name is one plain folder name.
 fn check_room(name: &str) -> Result<()> {
     let plain = !name.is_empty()
@@ -89,7 +96,7 @@ pub struct GitRuntime {
 impl GitRuntime {
     pub async fn new() -> Result<Self> {
         Ok(Self {
-            workspace: "/tmp/plato-workspace".to_string(),
+            workspace: default_workspace(),
             agora_path: None,
             fleet_index: None,
         })

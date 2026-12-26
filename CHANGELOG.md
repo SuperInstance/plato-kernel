@@ -7,6 +7,7 @@ Release date: see crates.io.
 ### Changed
 - The I2I server listens on this machine only by default. Other addresses need `PLATO_KERNEL_TOKEN`. New setting `PLATO_KERNEL_ADDR`.
 - The admin deny rule is on by default. Deny wins over allow. An unknown restricting rule asks for approval.
+- Rooms are kept in `.plato/workspace` in your home folder.
 - Stricter room names. The fleet address must start with `https://` or `ssh://`. Failed git commands are errors. Updates are fast-forward only.
 - A triggered `BLOCK` lock blocks, whatever its strength.
 - A blocked command reports `RetryRequired`, never `Pass`.
