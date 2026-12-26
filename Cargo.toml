@@ -9,8 +9,6 @@ repository = "https://github.com/SuperInstance/plato-kernel"
 exclude = ["crates/", "target/", ".git/"]
 
 [dependencies]
-# Constraint Theory core types (local crate — workspace member)
-constraint-theory-core = "2.0.0"
 
 # Async runtime
 tokio = { version = "1.36", features = ["full"] }
