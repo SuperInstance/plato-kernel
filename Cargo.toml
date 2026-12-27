@@ -1,12 +1,15 @@
 
 [package]
 name = "plato-kernel"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
-description = "Plato Kernel - Event sourcing + Constraint-Theory + Git runtime"
+description = "PLATO runtime binary: I2I message server with constraint-checked commands, tile knowledge and git-backed rooms"
 license = "MIT"
 repository = "https://github.com/SuperInstance/plato-kernel"
 exclude = ["crates/", "docs/", "target/", ".git/"]
+readme = "README.md"
+keywords = ["plato", "runtime", "i2i", "constraints"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 
